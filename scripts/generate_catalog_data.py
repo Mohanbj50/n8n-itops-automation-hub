@@ -116,6 +116,8 @@ def simplify_type(ntype: str) -> str:
 
 def classify_node(ntype: str) -> str:
     t = ntype.lower()
+    if "respond" in t:
+        return "respond"
     if "webhook" in t or "trigger" in t:
         return "trigger"
     if t.endswith(".if") or t.endswith(".switch"):
@@ -128,8 +130,6 @@ def classify_node(ntype: str) -> str:
         return "notify"
     if "jira" in t:
         return "itsm"
-    if "respond" in t:
-        return "respond"
     return "action"
 
 

@@ -70,7 +70,7 @@ def validate_file(path: Path) -> tuple[list[str], int]:
 
         if ntype != "n8n-nodes-base.stickyNote":
             op_nodes.append(nname)
-            if any(k in ntype.lower() for k in ("webhook", "trigger")):
+            if "respond" not in ntype.lower() and any(k in ntype.lower() for k in ("webhook", "trigger")):
                 triggers.append(nname)
         pos = node.get("position")
         if not (isinstance(pos, list) and len(pos) == 2):

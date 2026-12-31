@@ -5,7 +5,7 @@
   "stats": {
     "workflows": 12,
     "operationalNodes": 113,
-    "triggers": 23,
+    "triggers": 15,
     "webhooks": 9,
     "schedules": 5,
     "domains": 9
@@ -123,7 +123,7 @@
           "type": "n8n-nodes-base.respondToWebhook",
           "shortType": "respondToWebhook",
           "typeVersion": 1.1,
-          "role": "trigger",
+          "role": "respond",
           "position": [
             920,
             520
@@ -433,7 +433,7 @@
           "type": "n8n-nodes-base.respondToWebhook",
           "shortType": "respondToWebhook",
           "typeVersion": 1.1,
-          "role": "trigger",
+          "role": "respond",
           "position": [
             2900,
             260
@@ -933,7 +933,7 @@
           "type": "n8n-nodes-base.respondToWebhook",
           "shortType": "respondToWebhook",
           "typeVersion": 1.1,
-          "role": "trigger",
+          "role": "respond",
           "position": [
             2420,
             320
@@ -1848,7 +1848,7 @@
           "type": "n8n-nodes-base.respondToWebhook",
           "shortType": "respondToWebhook",
           "typeVersion": 1.1,
-          "role": "trigger",
+          "role": "respond",
           "position": [
             2000,
             320
@@ -2236,7 +2236,7 @@
           "type": "n8n-nodes-base.respondToWebhook",
           "shortType": "respondToWebhook",
           "typeVersion": 1.1,
-          "role": "trigger",
+          "role": "respond",
           "position": [
             1760,
             320
@@ -2644,7 +2644,7 @@
           "type": "n8n-nodes-base.respondToWebhook",
           "shortType": "respondToWebhook",
           "typeVersion": 1.1,
-          "role": "trigger",
+          "role": "respond",
           "position": [
             1760,
             320
@@ -3290,7 +3290,7 @@
           "type": "n8n-nodes-base.respondToWebhook",
           "shortType": "respondToWebhook",
           "typeVersion": 1.1,
-          "role": "trigger",
+          "role": "respond",
           "position": [
             1240,
             260
@@ -3379,7 +3379,7 @@
           "type": "n8n-nodes-base.respondToWebhook",
           "shortType": "respondToWebhook",
           "typeVersion": 1.1,
-          "role": "trigger",
+          "role": "respond",
           "position": [
             1760,
             320
