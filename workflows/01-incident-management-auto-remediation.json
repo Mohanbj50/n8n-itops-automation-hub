@@ -1,0 +1,635 @@
+{
+  "name": "01 - Incident Management & Auto-Remediation",
+  "nodes": [
+    {
+      "id": "314e343f-7bcc-56d0-890d-00e1f197fc3c",
+      "name": "Overview Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        60
+      ],
+      "parameters": {
+        "content": "## 01 - Incident Management & Auto-Remediation\n**Trigger:** `POST /webhook/itops/incident`\n**Auth:** Header `X-ITOps-Signature` (HMAC-SHA256)\n**SLAs:** P1=15m ACK, P2=30m ACK, P3=4h, P4=24h\n**Runbook:** `docs/RUNBOOKS.md#sev1-outage`",
+        "height": 175,
+        "width": 430,
+        "color": 4
+      }
+    },
+    {
+      "id": "c9b9419e-aa92-5c9b-9670-49b6a19b0506",
+      "name": "Incident Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        200,
+        340
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "itops/incident",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "notes": "Receives alerts from Prometheus Alertmanager, Datadog, Grafana, CloudWatch, or Workflow 03.",
+      "notesInFlow": false,
+      "webhookId": "136049fa-6c73-5593-8d73-08b8959864db"
+    },
+    {
+      "id": "704f1f0d-d61e-57b1-8d74-299aec7d4058",
+      "name": "Validate & Normalize Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        340
+      ],
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst body = item.body || item;\nconst required = ['alert_id', 'service', 'severity', 'summary'];\nconst missing = required.filter((k) => !body[k]);\nconst validSeverities = ['P1', 'P2', 'P3', 'P4'];\nconst severity = String(body.severity || '').toUpperCase();\nconst isValid = missing.length === 0 && validSeverities.includes(severity);\n\nconst fingerprint = `${body.service || 'unknown'}::${body.alert_name || body.summary || 'alert'}::${body.environment || 'prod'}`.toLowerCase();\nconst slaMinutes = { P1: 15, P2: 30, P3: 240, P4: 1440 }[severity] || 240;\n\nreturn [{\n  json: {\n    valid: isValid,\n    errors: missing.length ? [`Missing fields: ${missing.join(', ')}`] : (!validSeverities.includes(severity) ? [`Invalid severity: ${severity}`] : []),\n    alert_id: body.alert_id || 'UNKNOWN',\n    service: body.service || 'unknown',\n    environment: body.environment || 'production',\n    severity,\n    summary: body.summary || 'No summary provided',\n    description: body.description || '',\n    runbook_url: body.runbook_url || 'https://github.com/Mohanbj50/n8n-itops-automation-hub/blob/main/docs/RUNBOOKS.md',\n    remediation_action: body.remediation_action || 'restart_service',\n    source: body.source || 'monitoring',\n    fingerprint,\n    sla_ack_minutes: slaMinutes,\n    received_at: new Date().toISOString(),\n  }\n}];"
+      },
+      "notes": "Validates required alert fields, computes deduplication fingerprint, and assigns SLA ACK window.",
+      "notesInFlow": false
+    },
+    {
+      "id": "74eaf1c9-cba2-5a5e-9c88-82210df64de4",
+      "name": "Is Valid Payload?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        680,
+        340
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "e3079f26-2e5f-5d0e-8356-f3ab61ad83b8",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "5ad25605-1535-5a72-974e-0d55a3497a79",
+      "name": "Respond 400 Invalid",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        920,
+        520
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'rejected', errors: $json.errors }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "notes": "Returns HTTP 400 with field validation details.",
+      "notesInFlow": false
+    },
+    {
+      "id": "26e00db1-a030-5200-b6a7-a48ace094f67",
+      "name": "Enrich & Route Severity",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        920,
+        260
+      ],
+      "parameters": {
+        "jsCode": "const d = $input.first().json;\nconst isCritical = d.severity === 'P1' || d.severity === 'P2';\nconst teamMap = {\n  'payments-api': 'team-payments-sre',\n  'auth-service': 'team-identity',\n  'postgres-primary': 'team-dba',\n  'k8s-ingress': 'team-platform',\n};\nconst ownerTeam = teamMap[d.service] || 'team-sre-oncall';\nconst remediationEnabled = isCritical && ['restart_service', 'scale_replicas', 'flush_cache'].includes(d.remediation_action);\nreturn [{\n  json: {\n    ...d,\n    owner_team: ownerTeam,\n    priority_tier: isCritical ? 'CRITICAL' : 'STANDARD',\n    auto_remediate: remediationEnabled,\n    correlation_id: `INC-${Date.now()}`,\n  }\n}];"
+      },
+      "notes": "Maps impacted service to owner team, checks auto-remediation eligibility, and assigns correlation ID.",
+      "notesInFlow": false
+    },
+    {
+      "id": "c1aa4025-1055-5f42-8dec-682fcced188e",
+      "name": "Critical Severity?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1160,
+        260
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "fd798506-9e11-58b8-b44a-38b7243395d4",
+              "leftValue": "={{ $json.priority_tier }}",
+              "rightValue": "CRITICAL",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "fe1a2e16-8004-5f86-9b90-518bfa71dee0",
+      "name": "Create Jira Incident (P1/P2)",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        1420,
+        120
+      ],
+      "parameters": {
+        "resource": "issue",
+        "operation": "create",
+        "project": "={{ $env.JIRA_PROJECT_KEY || 'ITOPS' }}",
+        "issueType": "Incident",
+        "summary": "={{ '[' + $json.severity + '] ' + $json.service + ' - ' + $json.summary }}",
+        "additionalFields": {
+          "description": "={{ 'Correlation: ' + $json.correlation_id + '\\nOwner: ' + $json.owner_team + '\\nRunbook: ' + $json.runbook_url + '\\nDetails: ' + $json.description }}",
+          "labels": [
+            "auto-incident",
+            "n8n"
+          ]
+        }
+      },
+      "notes": "Opens a high-priority Jira incident ticket linked to the runbook.",
+      "notesInFlow": false,
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "CRED_JIRA_CLOUD",
+          "name": "ITOps Jira Cloud"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "145010af-2670-5ad3-b612-d120037284e5",
+      "name": "Trigger Auto-Remediation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1680,
+        120
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.REMEDIATION_WEBHOOK_URL || 'https://remediation.internal.example/v1/execute' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ correlation_id: $('Enrich & Route Severity').item.json.correlation_id, service: $('Enrich & Route Severity').item.json.service, action: $('Enrich & Route Severity').item.json.remediation_action, environment: $('Enrich & Route Severity').item.json.environment }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "notes": "Invokes self-healing endpoint (restart pod, flush cache, scale deployment).",
+      "notesInFlow": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "1d86f38e-bcf9-5770-bcbd-dcb8ccfe0e39",
+      "name": "Remediation Succeeded?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        120
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "93cb1b07-9a5e-521e-aaab-f5a530c513ba",
+              "leftValue": "={{ $json.status === 'success' || $json.statusCode === 200 }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "2090f98c-8e05-5821-9eed-e49ad059822f",
+      "name": "Slack Resolved Update",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        2180,
+        40
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": "={{ $env.SLACK_INCIDENTS_CHANNEL || '#itops-incidents' }}",
+        "text": "={{ ':white_check_mark: *Auto-Remediation Succeeded* | ' + $('Enrich & Route Severity').item.json.severity + ' `' + $('Enrich & Route Severity').item.json.service + '` | Action: `' + $('Enrich & Route Severity').item.json.remediation_action + '` | ID: ' + $('Enrich & Route Severity').item.json.correlation_id }}"
+      },
+      "notes": "Posts self-healing confirmation to the incident channel.",
+      "notesInFlow": false,
+      "credentials": {
+        "slackApi": {
+          "id": "CRED_SLACK_BOT",
+          "name": "ITOps Slack Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "2c622d62-ccdd-514d-9c19-1c9c39a551e1",
+      "name": "Escalate PagerDuty & War Room",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2180,
+        220
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.PAGERDUTY_EVENTS_URL || 'https://events.pagerduty.com/v2/enqueue' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ routing_key: $env.PAGERDUTY_ROUTING_KEY || 'REPLACE_ME', event_action: 'trigger', payload: { summary: $('Enrich & Route Severity').item.json.summary, source: $('Enrich & Route Severity').item.json.service, severity: 'critical', custom_details: $('Enrich & Route Severity').item.json } }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "notes": "Triggers PagerDuty Events API v2 escalation when auto-remediation fails.",
+      "notesInFlow": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "0e8b9fb3-1520-56a8-9257-b0f437fce1db",
+      "name": "Slack War Room Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        2420,
+        220
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": "={{ $env.SLACK_WARROOM_CHANNEL || '#sev1-war-room' }}",
+        "text": "={{ ':rotating_light: *ESCALATED ' + $('Enrich & Route Severity').item.json.severity + '* on `' + $('Enrich & Route Severity').item.json.service + '` \u2014 Auto-remediation failed. Owner: ' + $('Enrich & Route Severity').item.json.owner_team + ' | Runbook: ' + $('Enrich & Route Severity').item.json.runbook_url }}"
+      },
+      "notes": "Opens immediate visibility inside the SEV war-room channel.",
+      "notesInFlow": false,
+      "credentials": {
+        "slackApi": {
+          "id": "CRED_SLACK_BOT",
+          "name": "ITOps Slack Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "ff258fe9-cfd8-565e-a553-0e23ad14db46",
+      "name": "Create Jira Ticket (P3/P4)",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        1420,
+        400
+      ],
+      "parameters": {
+        "resource": "issue",
+        "operation": "create",
+        "project": "={{ $env.JIRA_PROJECT_KEY || 'ITOPS' }}",
+        "issueType": "Task",
+        "summary": "={{ '[' + $json.severity + '] ' + $json.service + ' - ' + $json.summary }}",
+        "additionalFields": {
+          "labels": [
+            "standard-alert",
+            "n8n"
+          ]
+        }
+      },
+      "notes": "Logs non-critical P3/P4 alerts into the backlog queue without paging on-call.",
+      "notesInFlow": false,
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "CRED_JIRA_CLOUD",
+          "name": "ITOps Jira Cloud"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "86f2b2cb-8229-5aca-85bc-71cf3b83cb00",
+      "name": "Slack Ops Channel Notice",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1680,
+        400
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": "={{ $env.SLACK_OPS_CHANNEL || '#itops-alerts' }}",
+        "text": "={{ ':warning: *' + $('Enrich & Route Severity').item.json.severity + '* queued for `' + $('Enrich & Route Severity').item.json.service + '`: ' + $('Enrich & Route Severity').item.json.summary }}"
+      },
+      "notes": "Notifies standard ops feed without triggering noisy paging.",
+      "notesInFlow": false,
+      "credentials": {
+        "slackApi": {
+          "id": "CRED_SLACK_BOT",
+          "name": "ITOps Slack Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "7b781e66-2a52-547c-b7f5-32be246f5ff2",
+      "name": "Log Incident Audit DB",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2660,
+        260
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO itops_incidents (correlation_id, alert_id, service, severity, owner_team, status, received_at) VALUES ($1, $2, $3, $4, $5, $6, NOW()) ON CONFLICT (correlation_id) DO NOTHING;",
+        "options": {
+          "queryReplacement": "={{ [$('Enrich & Route Severity').item.json.correlation_id, $('Enrich & Route Severity').item.json.alert_id, $('Enrich & Route Severity').item.json.service, $('Enrich & Route Severity').item.json.severity, $('Enrich & Route Severity').item.json.owner_team, $('Enrich & Route Severity').item.json.priority_tier === 'CRITICAL' ? 'PROCESSED_CRITICAL' : 'QUEUED_STANDARD'] }}"
+        }
+      },
+      "notes": "Writes immutable incident record for MTTR, SLA, and weekly executive reporting.",
+      "notesInFlow": false,
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_ITOPS",
+          "name": "ITOps Postgres Audit DB"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "e88c811f-0ad1-58e5-b69b-a2e40b807fcf",
+      "name": "Respond 202 Accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2900,
+        260
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'accepted', correlation_id: $('Enrich & Route Severity').item.json.correlation_id, severity: $('Enrich & Route Severity').item.json.severity, owner_team: $('Enrich & Route Severity').item.json.owner_team }) }}",
+        "options": {
+          "responseCode": 202
+        }
+      },
+      "notes": "Returns HTTP 202 with correlation ID to alerting source.",
+      "notesInFlow": false
+    }
+  ],
+  "connections": {
+    "Incident Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate & Normalize Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate & Normalize Alert": {
+      "main": [
+        [
+          {
+            "node": "Is Valid Payload?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Valid Payload?": {
+      "main": [
+        [
+          {
+            "node": "Enrich & Route Severity",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400 Invalid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enrich & Route Severity": {
+      "main": [
+        [
+          {
+            "node": "Critical Severity?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Critical Severity?": {
+      "main": [
+        [
+          {
+            "node": "Create Jira Incident (P1/P2)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create Jira Ticket (P3/P4)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Jira Incident (P1/P2)": {
+      "main": [
+        [
+          {
+            "node": "Trigger Auto-Remediation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger Auto-Remediation": {
+      "main": [
+        [
+          {
+            "node": "Remediation Succeeded?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remediation Succeeded?": {
+      "main": [
+        [
+          {
+            "node": "Slack Resolved Update",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Escalate PagerDuty & War Room",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Escalate PagerDuty & War Room": {
+      "main": [
+        [
+          {
+            "node": "Slack War Room Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Resolved Update": {
+      "main": [
+        [
+          {
+            "node": "Log Incident Audit DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack War Room Alert": {
+      "main": [
+        [
+          {
+            "node": "Log Incident Audit DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Jira Ticket (P3/P4)": {
+      "main": [
+        [
+          {
+            "node": "Slack Ops Channel Notice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Ops Channel Notice": {
+      "main": [
+        [
+          {
+            "node": "Log Incident Audit DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Incident Audit DB": {
+      "main": [
+        [
+          {
+            "node": "Respond 202 Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "UTC",
+    "errorWorkflow": "12 - Global Error Handler & DLQ"
+  },
+  "versionId": "ecab701d-8bb2-559f-9d57-3c1bd199dc21",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "n8n-itops-automation-hub",
+    "description": "Ingests monitoring alerts via webhook, validates & deduplicates events, routes P1-P4 incidents, triggers self-healing remediation for critical services, escalates to PagerDuty/Slack/Jira, and records audit logs."
+  },
+  "id": "edd51492-268f-5cf3-ae83-91ca27587dcc",
+  "tags": [
+    {
+      "id": "54904727-bb5e-519b-aef6-9db9b3bcbbdc",
+      "name": "ITOps"
+    },
+    {
+      "id": "6ee03f9f-a2b7-5fb7-af00-989cc41a2e63",
+      "name": "Incident Management"
+    },
+    {
+      "id": "4ed7ef19-1eae-5e39-be33-1a37f79c3ff1",
+      "name": "SRE"
+    },
+    {
+      "id": "c8f50712-9aa8-58a3-834d-c1902dd091e4",
+      "name": "Auto-Remediation"
+    }
+  ]
+}

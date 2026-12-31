@@ -1,0 +1,8 @@
+{
+  "action": "joiner",
+  "employee_id": "EMP-4821",
+  "full_name": "Arjun Nair",
+  "email": "arjun.nair@example.com",
+  "department": "engineering",
+  "manager_email": "neha.verma@example.com"
+}

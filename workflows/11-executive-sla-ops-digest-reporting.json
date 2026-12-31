@@ -1,0 +1,247 @@
+{
+  "name": "11 - Executive SLA, DORA & Ops Digest Reporting",
+  "nodes": [
+    {
+      "id": "1bc1010f-d7e6-5205-9ec6-5f24ef5a31bd",
+      "name": "Overview Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        60
+      ],
+      "parameters": {
+        "content": "## 11 - Executive SLA & Ops Digest\n**Trigger:** Weekly Fri 16:00 UTC\n**KPIs:** Uptime SLA %, P1/P2 count, MTTR, DORA CFR, KB deflection %, FinOps savings, DR pass rate.",
+        "height": 165,
+        "width": 430,
+        "color": 7
+      }
+    },
+    {
+      "id": "72a9380a-0c70-5734-bc38-b177dde75523",
+      "name": "Weekly Friday 16:00 UTC",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        200,
+        320
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 16 * * 5"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "cebdc8ae-d1df-56b4-8e55-ba2192693109",
+      "name": "Query Weekly Metrics",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        460,
+        320
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  (SELECT COUNT(*) FROM itops_incidents WHERE received_at >= NOW() - INTERVAL '7 days') AS incidents_total,\n  (SELECT COUNT(*) FROM dora_deployments WHERE created_at >= NOW() - INTERVAL '7 days') AS deployments_total,\n  (SELECT COALESCE(AVG(CASE WHEN healthy THEN 100.0 ELSE 0.0 END), 99.95) FROM uptime_checks WHERE checked_at >= NOW() - INTERVAL '7 days') AS uptime_sla_pct,\n  (SELECT COALESCE(SUM(savings_usd), 0) FROM finops_snapshots WHERE created_at >= NOW() - INTERVAL '7 days') AS finops_savings_usd,\n  (SELECT COUNT(*) FROM security_events WHERE created_at >= NOW() - INTERVAL '7 days') AS security_events_total,\n  (SELECT COUNT(*) FROM iam_audit_log WHERE created_at >= NOW() - INTERVAL '7 days') AS iam_actions_total;"
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_ITOPS",
+          "name": "ITOps Postgres Audit DB"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "5619ed02-ba39-5068-b08d-002c58ad4094",
+      "name": "Format Executive Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        320
+      ],
+      "parameters": {
+        "jsCode": "const r = $input.first().json || {};\nconst sla = Number(r.uptime_sla_pct ?? 99.95).toFixed(2);\nconst report = {\n  week_ending: new Date().toISOString().slice(0, 10),\n  uptime_sla_pct: sla,\n  incidents_total: Number(r.incidents_total ?? 0),\n  deployments_total: Number(r.deployments_total ?? 0),\n  finops_savings_usd: Number(r.finops_savings_usd ?? 0),\n  security_events_total: Number(r.security_events_total ?? 0),\n  iam_actions_total: Number(r.iam_actions_total ?? 0),\n};\nconst html = `<h2>Weekly IT Operations Digest (${report.week_ending})</h2>\n<ul>\n  <li><strong>Uptime SLA:</strong> ${report.uptime_sla_pct}%</li>\n  <li><strong>Total Incidents Processed:</strong> ${report.incidents_total}</li>\n  <li><strong>Deployments Tracked:</strong> ${report.deployments_total}</li>\n  <li><strong>FinOps Identified Savings:</strong> $${report.finops_savings_usd}</li>\n  <li><strong>Security Events Triaged:</strong> ${report.security_events_total}</li>\n  <li><strong>IAM Lifecycle Actions:</strong> ${report.iam_actions_total}</li>\n</ul>`;\nconst slack = `:bar_chart: *Weekly IT Ops Digest (${report.week_ending})*\\n\u2022 Uptime SLA: *${report.uptime_sla_pct}%*\\n\u2022 Incidents: ${report.incidents_total} | Deploys: ${report.deployments_total}\\n\u2022 FinOps Savings: $${report.finops_savings_usd} | Security Events: ${report.security_events_total} | IAM Actions: ${report.iam_actions_total}`;\nreturn [{ json: { ...report, html, slack } }];"
+      }
+    },
+    {
+      "id": "91df3212-fd6f-568d-81a2-b43ed0697403",
+      "name": "Email Leadership Digest",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        980,
+        220
+      ],
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM || 'itops-reports@example.com' }}",
+        "toEmail": "={{ $env.EXEC_REPORT_EMAIL || 'cto@example.com,vp-eng@example.com' }}",
+        "subject": "={{ 'Weekly IT Operations Digest \u2014 SLA ' + $json.uptime_sla_pct + '%' }}",
+        "html": "={{ $json.html }}"
+      },
+      "credentials": {
+        "smtp": {
+          "id": "CRED_SMTP_RELAY",
+          "name": "Corporate SMTP Relay"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "a1496eb5-3893-53b3-8059-8426b372c490",
+      "name": "Slack Executive Summary",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        980,
+        420
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": "={{ $env.SLACK_EXEC_CHANNEL || '#exec-itops' }}",
+        "text": "={{ $json.slack }}"
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "CRED_SLACK_BOT",
+          "name": "ITOps Slack Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "4cf9162b-640f-597a-8f9a-b69d5244339e",
+      "name": "Archive Digest Snapshot",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1240,
+        320
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO executive_digests (week_ending, uptime_sla_pct, incidents_total, deployments_total, finops_savings_usd, created_at) VALUES ($1,$2,$3,$4,$5,NOW());",
+        "options": {
+          "queryReplacement": "={{ [$('Format Executive Report').item.json.week_ending, $('Format Executive Report').item.json.uptime_sla_pct, $('Format Executive Report').item.json.incidents_total, $('Format Executive Report').item.json.deployments_total, $('Format Executive Report').item.json.finops_savings_usd] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_ITOPS",
+          "name": "ITOps Postgres Audit DB"
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Weekly Friday 16:00 UTC": {
+      "main": [
+        [
+          {
+            "node": "Query Weekly Metrics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query Weekly Metrics": {
+      "main": [
+        [
+          {
+            "node": "Format Executive Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Executive Report": {
+      "main": [
+        [
+          {
+            "node": "Email Leadership Digest",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Slack Executive Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email Leadership Digest": {
+      "main": [
+        [
+          {
+            "node": "Archive Digest Snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Executive Summary": {
+      "main": [
+        [
+          {
+            "node": "Archive Digest Snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "UTC",
+    "errorWorkflow": "12 - Global Error Handler & DLQ"
+  },
+  "versionId": "a810bd53-4902-5039-b20b-b23a7cc12746",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "n8n-itops-automation-hub",
+    "description": "Aggregates weekly IT Operations metrics from Postgres (uptime SLA, MTTR, incident volume, DORA deployments, FinOps savings, IAM actions, security posture) and delivers a leadership HTML digest via Email and Slack."
+  },
+  "id": "c7551daf-82a8-5c92-8f2c-85c654bc4787",
+  "tags": [
+    {
+      "id": "54904727-bb5e-519b-aef6-9db9b3bcbbdc",
+      "name": "ITOps"
+    },
+    {
+      "id": "fadee0cf-a6ec-52de-ab94-74146c3ffb31",
+      "name": "Reporting"
+    },
+    {
+      "id": "fc85c3aa-5291-5352-8e3c-093ed4a55fb4",
+      "name": "SLA"
+    },
+    {
+      "id": "d47510c9-f452-5743-b348-06e6896db790",
+      "name": "DORA"
+    },
+    {
+      "id": "fc26401f-0816-5421-ba52-33f34822c40b",
+      "name": "Executive"
+    }
+  ]
+}

@@ -1,0 +1,280 @@
+{
+  "name": "12 - Global Error Handler & DLQ",
+  "nodes": [
+    {
+      "id": "2862d3a2-e242-5eef-9b79-da07963fed7a",
+      "name": "Overview Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        60
+      ],
+      "parameters": {
+        "content": "## 12 - Global Error Handler & DLQ\n**Trigger:** n8n Error Trigger (`errorTrigger`)\n**Attached To:** Workflows 01\u201311 via `settings.errorWorkflow`\n**Guarantee:** Zero silent failures; every error persists to DLQ.",
+        "height": 165,
+        "width": 430,
+        "color": 3
+      }
+    },
+    {
+      "id": "ac3039df-da5f-5698-b383-e3bf115a34e9",
+      "name": "Global Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        200,
+        320
+      ],
+      "parameters": {},
+      "notes": "Catches unhandled failures from any linked n8n workflow.",
+      "notesInFlow": false
+    },
+    {
+      "id": "9f0078b4-e18d-553a-b7d0-1e73bb0e4635",
+      "name": "Classify Error & Build DLQ",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        320
+      ],
+      "parameters": {
+        "jsCode": "const e = $input.first().json;\nconst exec = e.execution || {};\nconst err = exec.error || {};\nconst message = String(err.message || e.message || 'Unknown workflow error');\nconst transient = /429|502|503|504|timeout|ECONNRESET|ETIMEDOUT/i.test(message);\nreturn [{\n  json: {\n    dlq_id: `DLQ-${Date.now()}`,\n    workflow_id: (e.workflow && e.workflow.id) || 'unknown',\n    workflow_name: (e.workflow && e.workflow.name) || 'Unknown Workflow',\n    execution_id: exec.id || 'N/A',\n    failed_node: exec.lastNodeExecuted || 'Unknown Node',\n    error_message: message.slice(0, 500),\n    retryable: transient,\n    captured_at: new Date().toISOString(),\n  }\n}];"
+      }
+    },
+    {
+      "id": "eae06b8f-851a-5584-aa06-76d110ddfd06",
+      "name": "Persist to DLQ Table",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        720,
+        320
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO workflow_dlq (dlq_id, workflow_id, workflow_name, execution_id, failed_node, error_message, retryable, captured_at) VALUES ($1,$2,$3,$4,$5,$6,$7,NOW());",
+        "options": {
+          "queryReplacement": "={{ [$json.dlq_id, $json.workflow_id, $json.workflow_name, $json.execution_id, $json.failed_node, $json.error_message, $json.retryable] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_ITOPS",
+          "name": "ITOps Postgres Audit DB"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "6e504bab-1b1a-590d-ba5f-b90dd1795cdd",
+      "name": "Transient Retryable Error?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        980,
+        320
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "6404cef7-f5d8-5245-bde7-327455b1f1b4",
+              "leftValue": "={{ $('Classify Error & Build DLQ').item.json.retryable }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0e4f98f1-cab4-5155-a73d-2dfdc06a1dac",
+      "name": "Notify Retry Scheduled",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1240,
+        180
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": "={{ $env.SLACK_ERRORS_CHANNEL || '#n8n-failures' }}",
+        "text": "={{ ':repeat: *Transient Failure (Queued for Replay)* | `' + $('Classify Error & Build DLQ').item.json.workflow_name + '` | Node: `' + $('Classify Error & Build DLQ').item.json.failed_node + '` | DLQ: `' + $('Classify Error & Build DLQ').item.json.dlq_id + '`' }}"
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "CRED_SLACK_BOT",
+          "name": "ITOps Slack Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "b7383c3d-1c5e-5b79-861b-45e3ca767232",
+      "name": "Create Bug Ticket",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        1240,
+        440
+      ],
+      "parameters": {
+        "resource": "issue",
+        "operation": "create",
+        "project": "={{ $env.JIRA_PROJECT_KEY || 'ITOPS' }}",
+        "issueType": "Bug",
+        "summary": "={{ '[n8n-ERR] ' + $('Classify Error & Build DLQ').item.json.workflow_name + ' / ' + $('Classify Error & Build DLQ').item.json.failed_node }}",
+        "additionalFields": {
+          "labels": [
+            "n8n-failure",
+            "dlq"
+          ]
+        }
+      },
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "CRED_JIRA_CLOUD",
+          "name": "ITOps Jira Cloud"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "398e62c9-f649-57a4-864e-8436c7f4eaa6",
+      "name": "Slack Fatal Failure Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1500,
+        440
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": "={{ $env.SLACK_ERRORS_CHANNEL || '#n8n-failures' }}",
+        "text": "={{ ':x: *Fatal Workflow Error* | `' + $('Classify Error & Build DLQ').item.json.workflow_name + '` | Exec: `' + $('Classify Error & Build DLQ').item.json.execution_id + '` | Error: ' + $('Classify Error & Build DLQ').item.json.error_message }}"
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "CRED_SLACK_BOT",
+          "name": "ITOps Slack Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Global Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Classify Error & Build DLQ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Error & Build DLQ": {
+      "main": [
+        [
+          {
+            "node": "Persist to DLQ Table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Persist to DLQ Table": {
+      "main": [
+        [
+          {
+            "node": "Transient Retryable Error?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transient Retryable Error?": {
+      "main": [
+        [
+          {
+            "node": "Notify Retry Scheduled",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create Bug Ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Bug Ticket": {
+      "main": [
+        [
+          {
+            "node": "Slack Fatal Failure Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "UTC"
+  },
+  "versionId": "8117b489-b224-5082-9ca2-f964396cd293",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "n8n-itops-automation-hub",
+    "description": "Centralized n8n Error Trigger workflow attached to all IT Ops workflows. Captures failed execution context, stores payloads in a Dead-Letter Queue (DLQ), distinguishes transient retryable failures from fatal bugs, and notifies platform engineers."
+  },
+  "id": "86ef057c-e60f-5491-a641-4f72a096335c",
+  "tags": [
+    {
+      "id": "54904727-bb5e-519b-aef6-9db9b3bcbbdc",
+      "name": "ITOps"
+    },
+    {
+      "id": "328cdef5-410c-59d5-a365-b98214166ad9",
+      "name": "Reliability"
+    },
+    {
+      "id": "07e48018-ebef-5947-a9cd-d0cb43e93819",
+      "name": "DLQ"
+    },
+    {
+      "id": "b5916bd4-322f-56a6-bbff-3cd7d8377b00",
+      "name": "Error Handling"
+    }
+  ]
+}

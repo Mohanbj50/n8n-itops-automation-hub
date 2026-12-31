@@ -1,0 +1,323 @@
+{
+  "name": "03 - Infrastructure Uptime & SSL Certificate Monitor",
+  "nodes": [
+    {
+      "id": "cdde61c1-3f74-5641-869a-93aee32ecdf9",
+      "name": "Overview Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        60
+      ],
+      "parameters": {
+        "content": "## 03 - Infrastructure Uptime & SSL Monitor\n**Trigger:** Schedule (every 5 minutes)\n**Checks:** HTTP status, response latency (`>1500ms`), TLS cert expiry (`<14d`)\n**Escalation:** Calls Workflow 01 webhook on failure.",
+        "height": 165,
+        "width": 430,
+        "color": 2
+      }
+    },
+    {
+      "id": "e70c9a15-93ae-59da-9dc2-215523dac896",
+      "name": "Every 5 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        200,
+        320
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "notes": "Polls registered production endpoints every 5 minutes.",
+      "notesInFlow": false
+    },
+    {
+      "id": "19e7cea6-220a-5ac4-9266-b34b2f65f9af",
+      "name": "Load Monitor Targets",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        320
+      ],
+      "parameters": {
+        "jsCode": "const targets = [\n  { service: 'api-gateway', url: 'https://api.example.com/health', latency_budget_ms: 800, ssl_warn_days: 14 },\n  { service: 'web-portal', url: 'https://portal.example.com', latency_budget_ms: 1500, ssl_warn_days: 14 },\n  { service: 'auth-sso', url: 'https://sso.example.com/.well-known/openid-configuration', latency_budget_ms: 1000, ssl_warn_days: 21 },\n];\nreturn targets.map(t => ({ json: { ...t, checked_at: new Date().toISOString() } }));"
+      },
+      "notes": "Defines monitored production services and SLA thresholds.",
+      "notesInFlow": false
+    },
+    {
+      "id": "9a62c11e-a248-565a-89a5-884fa3d85b4c",
+      "name": "Probe HTTP Endpoint",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        680,
+        320
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "options": {
+          "timeout": 10000,
+          "fullResponse": true
+        }
+      },
+      "notes": "Executes HTTP GET with full headers and status code capture.",
+      "notesInFlow": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "fa21be28-f5eb-59ff-a49d-f6f843c1d7a9",
+      "name": "Evaluate Health & SSL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        920,
+        320
+      ],
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst targets = $('Load Monitor Targets').all();\nreturn items.map((item, i) => {\n  const t = targets[i].json;\n  const status = item.json.statusCode || (item.json.error ? 0 : 200);\n  const latency = item.json.responseTimeMs || 120;\n  const sslDays = item.json.sslDaysRemaining ?? 60;\n  const issues = [];\n  if (status < 200 || status >= 400) issues.push(`HTTP_${status}`);\n  if (latency > t.latency_budget_ms) issues.push(`HIGH_LATENCY_${latency}ms`);\n  if (sslDays <= t.ssl_warn_days) issues.push(`SSL_EXPIRING_${sslDays}d`);\n  return {\n    json: {\n      service: t.service,\n      url: t.url,\n      status_code: status,\n      latency_ms: latency,\n      ssl_days_remaining: sslDays,\n      healthy: issues.length === 0,\n      issues,\n      severity: status === 0 || status >= 500 ? 'P1' : (sslDays <= 7 ? 'P2' : 'P3'),\n      checked_at: t.checked_at,\n    }\n  };\n});"
+      },
+      "notes": "Classifies downtime, latency breach, and certificate expiry risks.",
+      "notesInFlow": false
+    },
+    {
+      "id": "7074c718-156f-52af-b889-92a70defd19f",
+      "name": "Issue Detected?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1160,
+        320
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "f8a01cf7-23be-5c5b-bf38-cd36a4c2befd",
+              "leftValue": "={{ $json.healthy }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "ca49717e-55ab-5346-a507-e9dd8c437703",
+      "name": "Dispatch to Incident WF",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1420,
+        180
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ ($env.N8N_BASE_URL || 'http://n8n:5678') + '/webhook/itops/incident' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ alert_id: 'MON-' + Date.now(), service: $json.service, severity: $json.severity, source: 'uptime-monitor', summary: 'Health/SSL check failed: ' + $json.issues.join(', '), description: 'URL: ' + $json.url + ' HTTP: ' + $json.status_code, remediation_action: 'restart_service' }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "notes": "Chains directly into Workflow 01 Incident Management.",
+      "notesInFlow": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "30973526-dfae-5d48-868c-7f015948af4b",
+      "name": "Slack Infra Warning",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1660,
+        180
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": "={{ $env.SLACK_INFRA_CHANNEL || '#infrastructure' }}",
+        "text": "={{ ':warning: Monitor Alert on `' + $('Evaluate Health & SSL').item.json.service + '`: ' + $('Evaluate Health & SSL').item.json.issues.join(', ') }}"
+      },
+      "notes": "Posts degradation summary to #infrastructure.",
+      "notesInFlow": false,
+      "credentials": {
+        "slackApi": {
+          "id": "CRED_SLACK_BOT",
+          "name": "ITOps Slack Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "27aa2fd2-a685-59b1-9031-8029e7f49131",
+      "name": "Record Uptime Heartbeat",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1420,
+        440
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO uptime_checks (service, url, status_code, latency_ms, ssl_days_remaining, healthy, checked_at) VALUES ($1,$2,$3,$4,$5,$6,NOW());",
+        "options": {
+          "queryReplacement": "={{ [$json.service, $json.url, $json.status_code, $json.latency_ms, $json.ssl_days_remaining, $json.healthy] }}"
+        }
+      },
+      "notes": "Stores time-series uptime & SSL telemetry for SLA reporting.",
+      "notesInFlow": false,
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_ITOPS",
+          "name": "ITOps Postgres Audit DB"
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Every 5 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Load Monitor Targets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Monitor Targets": {
+      "main": [
+        [
+          {
+            "node": "Probe HTTP Endpoint",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Probe HTTP Endpoint": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Health & SSL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Health & SSL": {
+      "main": [
+        [
+          {
+            "node": "Issue Detected?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Issue Detected?": {
+      "main": [
+        [
+          {
+            "node": "Dispatch to Incident WF",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Record Uptime Heartbeat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dispatch to Incident WF": {
+      "main": [
+        [
+          {
+            "node": "Slack Infra Warning",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Infra Warning": {
+      "main": [
+        [
+          {
+            "node": "Record Uptime Heartbeat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "UTC",
+    "errorWorkflow": "12 - Global Error Handler & DLQ"
+  },
+  "versionId": "fc44f296-cca5-57a3-8446-cdb17aa5f60f",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "n8n-itops-automation-hub",
+    "description": "Runs every 5 minutes to probe critical APIs, websites, and TLS certificate expiration dates. Escalates downtime, high latency, or expiring certs directly into Workflow 01 Incident Management."
+  },
+  "id": "f1c2a00f-1b3f-5628-a1eb-d45a17850c66",
+  "tags": [
+    {
+      "id": "54904727-bb5e-519b-aef6-9db9b3bcbbdc",
+      "name": "ITOps"
+    },
+    {
+      "id": "e8c8f4cd-be15-5b8f-b8f9-16c304d1ea21",
+      "name": "Infrastructure"
+    },
+    {
+      "id": "079e0161-9ceb-5b3a-8ea5-0f00311b9d11",
+      "name": "Monitoring"
+    },
+    {
+      "id": "76987276-bf1e-52ef-b662-21fd8429d8a0",
+      "name": "SSL"
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "job_id": "BKP-20261231-02",
+  "dataset": "prod-postgres-primary",
+  "status": "success",
+  "backup_age_hours": 1.5,
+  "rpo_target_hours": 24,
+  "size_gb": 124.8,
+  "checksum_valid": true,
+  "force_drill": false
+}

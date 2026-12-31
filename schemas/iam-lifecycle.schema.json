@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "IAM Joiner-Mover-Leaver Event",
+  "type": "object",
+  "required": [
+    "action",
+    "employee_id",
+    "email",
+    "department"
+  ],
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "joiner",
+        "mover",
+        "leaver"
+      ]
+    },
+    "employee_id": {
+      "type": "string"
+    },
+    "full_name": {
+      "type": "string"
+    },
+    "email": {
+      "type": "string",
+      "format": "email"
+    },
+    "department": {
+      "type": "string"
+    },
+    "previous_department": {
+      "type": "string"
+    },
+    "manager_email": {
+      "type": "string",
+      "format": "email"
+    }
+  }
+}

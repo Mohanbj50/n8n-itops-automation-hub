@@ -1,0 +1,7 @@
+{
+  "requester_email": "priya.sharma@example.com",
+  "subject": "Cannot connect to corporate VPN from MacBook",
+  "description": "Getting TLS handshake timeout after macOS update.",
+  "urgency": "normal",
+  "allow_auto_deflect": true
+}

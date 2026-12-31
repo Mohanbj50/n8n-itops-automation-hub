@@ -1,0 +1,10 @@
+{
+  "alert_id": "ALRT-20261231-001",
+  "service": "payments-api",
+  "environment": "production",
+  "severity": "P1",
+  "summary": "HTTP 5xx error rate exceeded 8% on /v2/charge",
+  "description": "Prometheus detected sustained 502/504 responses across us-east-1 pods after traffic surge.",
+  "remediation_action": "restart_service",
+  "source": "prometheus-alertmanager"
+}

@@ -1,0 +1,19 @@
+{
+  "cloud": "AWS",
+  "account": "prod-core-123456",
+  "service": "AmazonEC2",
+  "baseline_daily_usd": 2400.0,
+  "actual_daily_usd": 3340.0,
+  "idle_resources": [
+    {
+      "id": "vol-0a91f8821c",
+      "type": "unattached_ebs_gp3",
+      "monthly_usd": 145
+    },
+    {
+      "id": "i-08bb12cd9e",
+      "type": "underutilized_m6i_2xlarge_cpu_3pct",
+      "monthly_usd": 490
+    }
+  ]
+}

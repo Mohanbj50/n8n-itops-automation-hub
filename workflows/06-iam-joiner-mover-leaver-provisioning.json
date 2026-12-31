@@ -1,0 +1,466 @@
+{
+  "name": "06 - IAM Joiner-Mover-Leaver Provisioning",
+  "nodes": [
+    {
+      "id": "a285e8c9-ad67-5a77-97a0-578a5b60d4aa",
+      "name": "Overview Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        60
+      ],
+      "parameters": {
+        "content": "## 06 - IAM Joiner / Mover / Leaver\n**Trigger:** `POST /webhook/itops/iam-lifecycle`\n**Compliance:** SOC2 CC6.2 / ISO27001 A.9.2\n**SLA:** Leaver revocation executes in `<60 seconds`.",
+        "height": 165,
+        "width": 430,
+        "color": 3
+      }
+    },
+    {
+      "id": "ae2ef692-1006-5271-a0bd-ff67899470e2",
+      "name": "HR Lifecycle Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        200,
+        320
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "itops/iam-lifecycle",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "notes": "Receives Workday/BambooHR/Okta lifecycle webhooks.",
+      "notesInFlow": false,
+      "webhookId": "8823acf0-4f6a-5a48-8848-d506f691f23b"
+    },
+    {
+      "id": "99019e37-3601-5474-be4f-b176f535949e",
+      "name": "Compute RBAC Entitlements",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        320
+      ],
+      "parameters": {
+        "jsCode": "const b = $input.first().json.body || $input.first().json;\nconst roleGroups = {\n  engineering: ['sso-base', 'github-org', 'jira-eng', 'aws-dev-readonly', 'slack-eng'],\n  security: ['sso-base', 'siem-analyst', 'github-sec', 'jira-sec', 'aws-audit'],\n  finance: ['sso-base', 'erp-readonly', 'bi-dashboard', 'slack-finance'],\n  default: ['sso-base', 'email', 'slack-general'],\n};\nconst dept = (b.department || 'default').toLowerCase();\nconst prevDept = (b.previous_department || 'default').toLowerCase();\nconst desired = roleGroups[dept] || roleGroups.default;\nconst previous = roleGroups[prevDept] || roleGroups.default;\nreturn [{\n  json: {\n    action: (b.action || 'joiner').toLowerCase(),\n    employee_id: b.employee_id || 'EMP-000',\n    email: b.email || 'user@example.com',\n    full_name: b.full_name || 'Unknown Employee',\n    department: dept,\n    manager_email: b.manager_email || 'manager@example.com',\n    entitlements_to_grant: desired.filter(g => b.action !== 'mover' || !previous.includes(g)),\n    entitlements_to_revoke: b.action === 'mover' ? previous.filter(g => !desired.includes(g)) : (b.action === 'leaver' ? previous.concat(desired) : []),\n    audit_id: `IAM-${Date.now()}`,\n  }\n}];"
+      },
+      "notes": "Calculates least-privilege group additions and revocations.",
+      "notesInFlow": false
+    },
+    {
+      "id": "9ec78643-06de-50af-a388-6c99b53b232e",
+      "name": "Route JML Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        720,
+        320
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "joiner",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "joiner"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "mover",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "mover"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "leaver",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "leaver"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      }
+    },
+    {
+      "id": "ae0613ad-f241-5ea9-81db-510e018fa522",
+      "name": "Provision SSO Account",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        980,
+        120
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.IDP_API_URL || 'https://idp.internal.example/api/v1/users' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ email: $json.email, name: $json.full_name, groups: $json.entitlements_to_grant }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "notes": "Provisions user in Okta / Entra ID / Google Workspace.",
+      "notesInFlow": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "7a52ef6f-0ac7-5844-b453-06656c92472f",
+      "name": "Send Welcome Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1240,
+        120
+      ],
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM || 'it-onboarding@example.com' }}",
+        "toEmail": "={{ $('Compute RBAC Entitlements').item.json.email }}",
+        "subject": "Welcome! Your IT Accounts & MFA Setup Guide",
+        "text": "={{ 'Welcome ' + $('Compute RBAC Entitlements').item.json.full_name + '! Assigned RBAC groups: ' + $('Compute RBAC Entitlements').item.json.entitlements_to_grant.join(', ') }}"
+      },
+      "notes": "Sends day-one onboarding instructions and SSO setup guide.",
+      "notesInFlow": false,
+      "credentials": {
+        "smtp": {
+          "id": "CRED_SMTP_RELAY",
+          "name": "Corporate SMTP Relay"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "e55b0130-e374-50b0-a2c4-22c8bce73be3",
+      "name": "Request Manager Approval",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        980,
+        320
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": "={{ $env.SLACK_IAM_CHANNEL || '#iam-approvals' }}",
+        "text": "={{ ':arrows_counterclockwise: *Role Change Request (Mover)* for `' + $json.email + '` -> Grant: `[' + $json.entitlements_to_grant.join(', ') + ']` | Revoke: `[' + $json.entitlements_to_revoke.join(', ') + ']` | Approver: ' + $json.manager_email }}"
+      },
+      "notes": "Requests explicit least-privilege review before changing roles.",
+      "notesInFlow": false,
+      "credentials": {
+        "slackApi": {
+          "id": "CRED_SLACK_BOT",
+          "name": "ITOps Slack Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "fa42e313-8713-5afb-bd85-f7ef7cbceae2",
+      "name": "Revoke SSO & Active Sessions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        980,
+        520
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.IDP_API_URL || 'https://idp.internal.example/api/v1/users/revoke' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ email: $json.email, revoke_tokens: true, disable_account: true, audit_id: $json.audit_id }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "notes": "Immediately disables SSO account and invalidates OAuth/API tokens.",
+      "notesInFlow": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "6271748d-f06a-5e04-b44e-f46248b0d7c4",
+      "name": "Create Asset Retrieval Ticket",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        1240,
+        520
+      ],
+      "parameters": {
+        "resource": "issue",
+        "operation": "create",
+        "project": "={{ $env.JIRA_PROJECT_KEY || 'ITOPS' }}",
+        "issueType": "Task",
+        "summary": "={{ '[Offboarding] Revoke & retrieve hardware for ' + $('Compute RBAC Entitlements').item.json.email }}",
+        "additionalFields": {
+          "labels": [
+            "offboarding",
+            "soc2-cc6"
+          ]
+        }
+      },
+      "notes": "Tracks laptop, badge, and security key return.",
+      "notesInFlow": false,
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "CRED_JIRA_CLOUD",
+          "name": "ITOps Jira Cloud"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "21ac8fd8-f3cd-54d9-81db-c0ad39f08a2a",
+      "name": "Write IAM Audit Trail",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1520,
+        320
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO iam_audit_log (audit_id, action, employee_id, email, department, created_at) VALUES ($1,$2,$3,$4,$5,NOW());",
+        "options": {
+          "queryReplacement": "={{ [$('Compute RBAC Entitlements').item.json.audit_id, $('Compute RBAC Entitlements').item.json.action, $('Compute RBAC Entitlements').item.json.employee_id, $('Compute RBAC Entitlements').item.json.email, $('Compute RBAC Entitlements').item.json.department] }}"
+        }
+      },
+      "notes": "Immutable SOC2/ISO27001 identity compliance audit log.",
+      "notesInFlow": false,
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_ITOPS",
+          "name": "ITOps Postgres Audit DB"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "b2e8903a-a488-5e9d-80bc-d867f828156f",
+      "name": "Respond IAM Result",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1760,
+        320
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'completed', audit_id: $('Compute RBAC Entitlements').item.json.audit_id, action: $('Compute RBAC Entitlements').item.json.action }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    }
+  ],
+  "connections": {
+    "HR Lifecycle Webhook": {
+      "main": [
+        [
+          {
+            "node": "Compute RBAC Entitlements",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute RBAC Entitlements": {
+      "main": [
+        [
+          {
+            "node": "Route JML Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route JML Action": {
+      "main": [
+        [
+          {
+            "node": "Provision SSO Account",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Request Manager Approval",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Revoke SSO & Active Sessions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Provision SSO Account": {
+      "main": [
+        [
+          {
+            "node": "Send Welcome Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Welcome Email": {
+      "main": [
+        [
+          {
+            "node": "Write IAM Audit Trail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request Manager Approval": {
+      "main": [
+        [
+          {
+            "node": "Write IAM Audit Trail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Revoke SSO & Active Sessions": {
+      "main": [
+        [
+          {
+            "node": "Create Asset Retrieval Ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Asset Retrieval Ticket": {
+      "main": [
+        [
+          {
+            "node": "Write IAM Audit Trail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write IAM Audit Trail": {
+      "main": [
+        [
+          {
+            "node": "Respond IAM Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "UTC",
+    "errorWorkflow": "12 - Global Error Handler & DLQ"
+  },
+  "versionId": "d02a692b-edf0-5f1a-8fe8-92bfd56523c2",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "n8n-itops-automation-hub",
+    "description": "Automates employee identity lifecycle from HR events: provisions SSO/RBAC apps on join, computes least-privilege role diffs on move with manager approval, and performs immediate zero-trust revocation on leave."
+  },
+  "id": "cfdb0fea-d9cf-5f71-912f-b034763f766e",
+  "tags": [
+    {
+      "id": "54904727-bb5e-519b-aef6-9db9b3bcbbdc",
+      "name": "ITOps"
+    },
+    {
+      "id": "519b6c67-2c66-5208-99d1-3094d291a59b",
+      "name": "IAM"
+    },
+    {
+      "id": "0b32d8b2-45c6-5192-aa18-a8072849de0e",
+      "name": "Zero-Trust"
+    },
+    {
+      "id": "bdbbed49-d97a-5238-9da0-65faf54126ea",
+      "name": "Onboarding"
+    },
+    {
+      "id": "721f62bd-d89c-5529-a974-74d2296469d5",
+      "name": "Offboarding"
+    }
+  ]
+}

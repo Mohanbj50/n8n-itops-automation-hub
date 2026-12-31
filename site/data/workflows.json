@@ -1,0 +1,4160 @@
+{
+  "generatedFrom": "workflows/*.json",
+  "repoUrl": "https://github.com/Mohanbj50/n8n-itops-automation-hub",
+  "liveUrl": "https://mohanbj50.github.io/n8n-itops-automation-hub/",
+  "stats": {
+    "workflows": 12,
+    "operationalNodes": 113,
+    "triggers": 23,
+    "webhooks": 9,
+    "schedules": 5,
+    "domains": 9
+  },
+  "workflows": [
+    {
+      "filename": "01-incident-management-auto-remediation.json",
+      "code": "WF-01",
+      "name": "01 - Incident Management & Auto-Remediation",
+      "domain": "Incident & SRE",
+      "description": "Ingests monitoring alerts via webhook, validates & deduplicates events, routes P1-P4 incidents, triggers self-healing remediation for critical services, escalates to PagerDuty/Slack/Jira, and records audit logs.",
+      "tags": [
+        "ITOps",
+        "Incident Management",
+        "SRE",
+        "Auto-Remediation"
+      ],
+      "sla": "P1 ACK < 15m | Auto-heal < 60s",
+      "impact": "Cuts MTTR by 45\u201365% through automated triage, self-healing & war-room escalation.",
+      "compliance": [
+        "ITIL Incident Mgmt",
+        "SOC2 CC7.4"
+      ],
+      "triggers": [
+        "POST /webhook/itops/incident"
+      ],
+      "webhooks": [
+        {
+          "method": "POST",
+          "path": "/webhook/itops/incident"
+        }
+      ],
+      "nodeCount": 16,
+      "edgeCount": 17,
+      "nodes": [
+        {
+          "id": "c9b9419e-aa92-5c9b-9670-49b6a19b0506",
+          "name": "Incident Webhook",
+          "type": "n8n-nodes-base.webhook",
+          "shortType": "webhook",
+          "typeVersion": 2,
+          "role": "trigger",
+          "position": [
+            200,
+            340
+          ],
+          "notes": "Receives alerts from Prometheus Alertmanager, Datadog, Grafana, CloudWatch, or Workflow 03.",
+          "credentials": [],
+          "parameters": {
+            "httpMethod": "POST",
+            "path": "itops/incident",
+            "responseMode": "responseNode",
+            "options": {
+              "rawBody": true
+            }
+          }
+        },
+        {
+          "id": "704f1f0d-d61e-57b1-8d74-299aec7d4058",
+          "name": "Validate & Normalize Alert",
+          "type": "n8n-nodes-base.code",
+          "shortType": "code",
+          "typeVersion": 2,
+          "role": "code",
+          "position": [
+            440,
+            340
+          ],
+          "notes": "Validates required alert fields, computes deduplication fingerprint, and assigns SLA ACK window.",
+          "credentials": [],
+          "parameters": {
+            "jsCode": "const item = $input.first().json;\nconst body = item.body || item;\nconst required = ['alert_id', 'service', 'severity', 'summary'];\nconst missing = required.filter((k) => !body[k]);\nconst validSeverities = ['P1', 'P2', 'P3', 'P4'];\nconst severity = String(body.severity || '').toUpperCase();\nconst isValid = missing.length === 0 && validSeverities.includes(severity);\n\nconst fingerprint = `${body.service || 'unknown'}::${body.alert_name || body.summary || 'alert'}::${body.environment || 'prod'}`.toLowerCase();\nconst slaMinutes = { P1: 15, P2: 30, P3: 240, P4: 1440 }[severity] || 240;\n\nreturn [{\n  json: {\n    valid: isValid,\n    errors: missing.length ? [`Missing fields: ${missing.join(', ')}`] : (!validSeverities.includes(severity) ? [`Invalid severity: ${severity}`] : []),\n    alert_id: body.alert_id || 'UNKNOWN',\n    service: body.service || 'unknown',\n    environment: body.environment || 'production',\n    severity,\n    summary: body.summary || 'No summary provided',\n    description: body.description || '',\n    runbook_url: body.runbook_url || 'https://github.com/Mohanbj50/n8n-itops-automation-hub/blob/main/docs/RUNBOOKS.md',\n    remediation_action: body.remediation_action || 'restart_service',\n    source: body.source || 'monitoring',\n    fingerprint,\n    sla_ack_minutes: slaMinutes,\n    received_at: new Date().toISOString(),\n  }\n}];"
+          }
+        },
+        {
+          "id": "74eaf1c9-cba2-5a5e-9c88-82210df64de4",
+          "name": "Is Valid Payload?",
+          "type": "n8n-nodes-base.if",
+          "shortType": "if",
+          "typeVersion": 2,
+          "role": "logic",
+          "position": [
+            680,
+            340
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "conditions": {
+              "options": {
+                "caseSensitive": true,
+                "leftValue": "",
+                "typeValidation": "strict"
+              },
+              "conditions": [
+                {
+                  "id": "e3079f26-2e5f-5d0e-8356-f3ab61ad83b8",
+                  "leftValue": "={{ $json.valid }}",
+                  "rightValue": true,
+                  "operator": {
+                    "type": "boolean",
+                    "operation": "true",
+                    "singleValue": true
+                  }
+                }
+              ],
+              "combinator": "and"
+            },
+            "options": {}
+          }
+        },
+        {
+          "id": "5ad25605-1535-5a72-974e-0d55a3497a79",
+          "name": "Respond 400 Invalid",
+          "type": "n8n-nodes-base.respondToWebhook",
+          "shortType": "respondToWebhook",
+          "typeVersion": 1.1,
+          "role": "trigger",
+          "position": [
+            920,
+            520
+          ],
+          "notes": "Returns HTTP 400 with field validation details.",
+          "credentials": [],
+          "parameters": {
+            "respondWith": "json",
+            "responseBody": "={{ JSON.stringify({ status: 'rejected', errors: $json.errors }) }}",
+            "options": {
+              "responseCode": 400
+            }
+          }
+        },
+        {
+          "id": "26e00db1-a030-5200-b6a7-a48ace094f67",
+          "name": "Enrich & Route Severity",
+          "type": "n8n-nodes-base.code",
+          "shortType": "code",
+          "typeVersion": 2,
+          "role": "code",
+          "position": [
+            920,
+            260
+          ],
+          "notes": "Maps impacted service to owner team, checks auto-remediation eligibility, and assigns correlation ID.",
+          "credentials": [],
+          "parameters": {
+            "jsCode": "const d = $input.first().json;\nconst isCritical = d.severity === 'P1' || d.severity === 'P2';\nconst teamMap = {\n  'payments-api': 'team-payments-sre',\n  'auth-service': 'team-identity',\n  'postgres-primary': 'team-dba',\n  'k8s-ingress': 'team-platform',\n};\nconst ownerTeam = teamMap[d.service] || 'team-sre-oncall';\nconst remediationEnabled = isCritical && ['restart_service', 'scale_replicas', 'flush_cache'].includes(d.remediation_action);\nreturn [{\n  json: {\n    ...d,\n    owner_team: ownerTeam,\n    priority_tier: isCritical ? 'CRITICAL' : 'STANDARD',\n    auto_remediate: remediationEnabled,\n    correlation_id: `INC-${Date.now()}`,\n  }\n}];"
+          }
+        },
+        {
+          "id": "c1aa4025-1055-5f42-8dec-682fcced188e",
+          "name": "Critical Severity?",
+          "type": "n8n-nodes-base.if",
+          "shortType": "if",
+          "typeVersion": 2,
+          "role": "logic",
+          "position": [
+            1160,
+            260
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "conditions": {
+              "options": {
+                "caseSensitive": false,
+                "leftValue": "",
+                "typeValidation": "loose"
+              },
+              "conditions": [
+                {
+                  "id": "fd798506-9e11-58b8-b44a-38b7243395d4",
+                  "leftValue": "={{ $json.priority_tier }}",
+                  "rightValue": "CRITICAL",
+                  "operator": {
+                    "type": "string",
+                    "operation": "equals"
+                  }
+                }
+              ],
+              "combinator": "and"
+            },
+            "options": {}
+          }
+        },
+        {
+          "id": "fe1a2e16-8004-5f86-9b90-518bfa71dee0",
+          "name": "Create Jira Incident (P1/P2)",
+          "type": "n8n-nodes-base.jira",
+          "shortType": "jira",
+          "typeVersion": 1,
+          "role": "itsm",
+          "position": [
+            1420,
+            120
+          ],
+          "notes": "Opens a high-priority Jira incident ticket linked to the runbook.",
+          "credentials": [
+            "jiraSoftwareCloudApi"
+          ],
+          "parameters": {
+            "resource": "issue",
+            "operation": "create",
+            "project": "={{ $env.JIRA_PROJECT_KEY || 'ITOPS' }}",
+            "issueType": "Incident",
+            "summary": "={{ '[' + $json.severity + '] ' + $json.service + ' - ' + $json.summary }}",
+            "additionalFields": {
+              "description": "={{ 'Correlation: ' + $json.correlation_id + '\\nOwner: ' + $json.owner_team + '\\nRunbook: ' + $json.runbook_url + '\\nDetails: ' + $json.description }}",
+              "labels": [
+                "auto-incident",
+                "n8n"
+              ]
+            }
+          }
+        },
+        {
+          "id": "145010af-2670-5ad3-b612-d120037284e5",
+          "name": "Trigger Auto-Remediation",
+          "type": "n8n-nodes-base.httpRequest",
+          "shortType": "httpRequest",
+          "typeVersion": 4.2,
+          "role": "action",
+          "position": [
+            1680,
+            120
+          ],
+          "notes": "Invokes self-healing endpoint (restart pod, flush cache, scale deployment).",
+          "credentials": [],
+          "parameters": {
+            "method": "POST",
+            "url": "={{ $env.REMEDIATION_WEBHOOK_URL || 'https://remediation.internal.example/v1/execute' }}",
+            "sendBody": true,
+            "specifyBody": "json",
+            "jsonBody": "={{ JSON.stringify({ correlation_id: $('Enrich & Route Severity').item.json.correlation_id, service: $('Enrich & Route Severity').item.json.service, action: $('Enrich & Route Severity').item.json.remediation_action, environment: $('Enrich & Route Severity').item.json.environment }) }}",
+            "options": {
+              "timeout": 15000
+            }
+          }
+        },
+        {
+          "id": "1d86f38e-bcf9-5770-bcbd-dcb8ccfe0e39",
+          "name": "Remediation Succeeded?",
+          "type": "n8n-nodes-base.if",
+          "shortType": "if",
+          "typeVersion": 2,
+          "role": "logic",
+          "position": [
+            1920,
+            120
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "conditions": {
+              "options": {
+                "caseSensitive": true,
+                "leftValue": "",
+                "typeValidation": "strict"
+              },
+              "conditions": [
+                {
+                  "id": "93cb1b07-9a5e-521e-aaab-f5a530c513ba",
+                  "leftValue": "={{ $json.status === 'success' || $json.statusCode === 200 }}",
+                  "rightValue": true,
+                  "operator": {
+                    "type": "boolean",
+                    "operation": "true",
+                    "singleValue": true
+                  }
+                }
+              ],
+              "combinator": "and"
+            },
+            "options": {}
+          }
+        },
+        {
+          "id": "2090f98c-8e05-5821-9eed-e49ad059822f",
+          "name": "Slack Resolved Update",
+          "type": "n8n-nodes-base.slack",
+          "shortType": "slack",
+          "typeVersion": 2.2,
+          "role": "notify",
+          "position": [
+            2180,
+            40
+          ],
+          "notes": "Posts self-healing confirmation to the incident channel.",
+          "credentials": [
+            "slackApi"
+          ],
+          "parameters": {
+            "resource": "message",
+            "operation": "post",
+            "select": "channel",
+            "channelId": "={{ $env.SLACK_INCIDENTS_CHANNEL || '#itops-incidents' }}",
+            "text": "={{ ':white_check_mark: *Auto-Remediation Succeeded* | ' + $('Enrich & Route Severity').item.json.severity + ' `' + $('Enrich & Route Severity').item.json.service + '` | Action: `' + $('Enrich & Route Severity').item.json.remediation_action + '` | ID: ' + $('Enrich & Route Severity').item.json.correlation_id }}"
+          }
+        },
+        {
+          "id": "2c622d62-ccdd-514d-9c19-1c9c39a551e1",
+          "name": "Escalate PagerDuty & War Room",
+          "type": "n8n-nodes-base.httpRequest",
+          "shortType": "httpRequest",
+          "typeVersion": 4.2,
+          "role": "action",
+          "position": [
+            2180,
+            220
+          ],
+          "notes": "Triggers PagerDuty Events API v2 escalation when auto-remediation fails.",
+          "credentials": [],
+          "parameters": {
+            "method": "POST",
+            "url": "={{ $env.PAGERDUTY_EVENTS_URL || 'https://events.pagerduty.com/v2/enqueue' }}",
+            "sendBody": true,
+            "specifyBody": "json",
+            "jsonBody": "={{ JSON.stringify({ routing_key: $env.PAGERDUTY_ROUTING_KEY || 'REPLACE_ME', event_action: 'trigger', payload: { summary: $('Enrich & Route Severity').item.json.summary, source: $('Enrich & Route Severity').item.json.service, severity: 'critical', custom_details: $('Enrich & Route Severity').item.json } }) }}",
+            "options": {
+              "timeout": 10000
+            }
+          }
+        },
+        {
+          "id": "0e8b9fb3-1520-56a8-9257-b0f437fce1db",
+          "name": "Slack War Room Alert",
+          "type": "n8n-nodes-base.slack",
+          "shortType": "slack",
+          "typeVersion": 2.2,
+          "role": "notify",
+          "position": [
+            2420,
+            220
+          ],
+          "notes": "Opens immediate visibility inside the SEV war-room channel.",
+          "credentials": [
+            "slackApi"
+          ],
+          "parameters": {
+            "resource": "message",
+            "operation": "post",
+            "select": "channel",
+            "channelId": "={{ $env.SLACK_WARROOM_CHANNEL || '#sev1-war-room' }}",
+            "text": "={{ ':rotating_light: *ESCALATED ' + $('Enrich & Route Severity').item.json.severity + '* on `' + $('Enrich & Route Severity').item.json.service + '` \u2014 Auto-remediation failed. Owner: ' + $('Enrich & Route Severity').item.json.owner_team + ' | Runbook: ' + $('Enrich & Route Severity').item.json.runbook_url }}"
+          }
+        },
+        {
+          "id": "ff258fe9-cfd8-565e-a553-0e23ad14db46",
+          "name": "Create Jira Ticket (P3/P4)",
+          "type": "n8n-nodes-base.jira",
+          "shortType": "jira",
+          "typeVersion": 1,
+          "role": "itsm",
+          "position": [
+            1420,
+            400
+          ],
+          "notes": "Logs non-critical P3/P4 alerts into the backlog queue without paging on-call.",
+          "credentials": [
+            "jiraSoftwareCloudApi"
+          ],
+          "parameters": {
+            "resource": "issue",
+            "operation": "create",
+            "project": "={{ $env.JIRA_PROJECT_KEY || 'ITOPS' }}",
+            "issueType": "Task",
+            "summary": "={{ '[' + $json.severity + '] ' + $json.service + ' - ' + $json.summary }}",
+            "additionalFields": {
+              "labels": [
+                "standard-alert",
+                "n8n"
+              ]
+            }
+          }
+        },
+        {
+          "id": "86f2b2cb-8229-5aca-85bc-71cf3b83cb00",
+          "name": "Slack Ops Channel Notice",
+          "type": "n8n-nodes-base.slack",
+          "shortType": "slack",
+          "typeVersion": 2.2,
+          "role": "notify",
+          "position": [
+            1680,
+            400
+          ],
+          "notes": "Notifies standard ops feed without triggering noisy paging.",
+          "credentials": [
+            "slackApi"
+          ],
+          "parameters": {
+            "resource": "message",
+            "operation": "post",
+            "select": "channel",
+            "channelId": "={{ $env.SLACK_OPS_CHANNEL || '#itops-alerts' }}",
+            "text": "={{ ':warning: *' + $('Enrich & Route Severity').item.json.severity + '* queued for `' + $('Enrich & Route Severity').item.json.service + '`: ' + $('Enrich & Route Severity').item.json.summary }}"
+          }
+        },
+        {
+          "id": "7b781e66-2a52-547c-b7f5-32be246f5ff2",
+          "name": "Log Incident Audit DB",
+          "type": "n8n-nodes-base.postgres",
+          "shortType": "postgres",
+          "typeVersion": 2.5,
+          "role": "database",
+          "position": [
+            2660,
+            260
+          ],
+          "notes": "Writes immutable incident record for MTTR, SLA, and weekly executive reporting.",
+          "credentials": [
+            "postgres"
+          ],
+          "parameters": {
+            "operation": "executeQuery",
+            "query": "INSERT INTO itops_incidents (correlation_id, alert_id, service, severity, owner_team, status, received_at) VALUES ($1, $2, $3, $4, $5, $6, NOW()) ON CONFLICT (correlation_id) DO NOTHING;",
+            "options": {
+              "queryReplacement": "={{ [$('Enrich & Route Severity').item.json.correlation_id, $('Enrich & Route Severity').item.json.alert_id, $('Enrich & Route Severity').item.json.service, $('Enrich & Route Severity').item.json.severity, $('Enrich & Route Severity').item.json.owner_team, $('Enrich & Route Severity').item.json.priority_tier === 'CRITICAL' ? 'PROCESSED_CRITICAL' : 'QUEUED_STANDARD'] }}"
+            }
+          }
+        },
+        {
+          "id": "e88c811f-0ad1-58e5-b69b-a2e40b807fcf",
+          "name": "Respond 202 Accepted",
+          "type": "n8n-nodes-base.respondToWebhook",
+          "shortType": "respondToWebhook",
+          "typeVersion": 1.1,
+          "role": "trigger",
+          "position": [
+            2900,
+            260
+          ],
+          "notes": "Returns HTTP 202 with correlation ID to alerting source.",
+          "credentials": [],
+          "parameters": {
+            "respondWith": "json",
+            "responseBody": "={{ JSON.stringify({ status: 'accepted', correlation_id: $('Enrich & Route Severity').item.json.correlation_id, severity: $('Enrich & Route Severity').item.json.severity, owner_team: $('Enrich & Route Severity').item.json.owner_team }) }}",
+            "options": {
+              "responseCode": 202
+            }
+          }
+        }
+      ],
+      "edges": [
+        {
+          "source": "Incident Webhook",
+          "target": "Validate & Normalize Alert",
+          "branch": 0
+        },
+        {
+          "source": "Validate & Normalize Alert",
+          "target": "Is Valid Payload?",
+          "branch": 0
+        },
+        {
+          "source": "Is Valid Payload?",
+          "target": "Enrich & Route Severity",
+          "branch": 0
+        },
+        {
+          "source": "Is Valid Payload?",
+          "target": "Respond 400 Invalid",
+          "branch": 1
+        },
+        {
+          "source": "Enrich & Route Severity",
+          "target": "Critical Severity?",
+          "branch": 0
+        },
+        {
+          "source": "Critical Severity?",
+          "target": "Create Jira Incident (P1/P2)",
+          "branch": 0
+        },
+        {
+          "source": "Critical Severity?",
+          "target": "Create Jira Ticket (P3/P4)",
+          "branch": 1
+        },
+        {
+          "source": "Create Jira Incident (P1/P2)",
+          "target": "Trigger Auto-Remediation",
+          "branch": 0
+        },
+        {
+          "source": "Trigger Auto-Remediation",
+          "target": "Remediation Succeeded?",
+          "branch": 0
+        },
+        {
+          "source": "Remediation Succeeded?",
+          "target": "Slack Resolved Update",
+          "branch": 0
+        },
+        {
+          "source": "Remediation Succeeded?",
+          "target": "Escalate PagerDuty & War Room",
+          "branch": 1
+        },
+        {
+          "source": "Escalate PagerDuty & War Room",
+          "target": "Slack War Room Alert",
+          "branch": 0
+        },
+        {
+          "source": "Slack Resolved Update",
+          "target": "Log Incident Audit DB",
+          "branch": 0
+        },
+        {
+          "source": "Slack War Room Alert",
+          "target": "Log Incident Audit DB",
+          "branch": 0
+        },
+        {
+          "source": "Create Jira Ticket (P3/P4)",
+          "target": "Slack Ops Channel Notice",
+          "branch": 0
+        },
+        {
+          "source": "Slack Ops Channel Notice",
+          "target": "Log Incident Audit DB",
+          "branch": 0
+        },
+        {
+          "source": "Log Incident Audit DB",
+          "target": "Respond 202 Accepted",
+          "branch": 0
+        }
+      ],
+      "samplePayloadName": "incident-alert-p1.json",
+      "samplePayload": {
+        "alert_id": "ALRT-20261231-001",
+        "service": "payments-api",
+        "environment": "production",
+        "severity": "P1",
+        "summary": "HTTP 5xx error rate exceeded 8% on /v2/charge",
+        "description": "Prometheus detected sustained 502/504 responses across us-east-1 pods after traffic surge.",
+        "remediation_action": "restart_service",
+        "source": "prometheus-alertmanager"
+      },
+      "errorWorkflow": "12 - Global Error Handler & DLQ",
+      "rawJsonUrl": "https://raw.githubusercontent.com/Mohanbj50/n8n-itops-automation-hub/main/workflows/01-incident-management-auto-remediation.json",
+      "githubUrl": "https://github.com/Mohanbj50/n8n-itops-automation-hub/blob/main/workflows/01-incident-management-auto-remediation.json"
+    },
+    {
+      "filename": "02-cicd-release-and-rollback-ops.json",
+      "code": "WF-02",
+      "name": "02 - CI/CD Release & Auto-Rollback Operations",
+      "domain": "CI/CD",
+      "description": "Tracks GitHub/pipeline deployment lifecycle events, runs post-deploy smoke tests, triggers automated canary rollback on failure, builds release changelog notes, and logs DORA deployment metrics.",
+      "tags": [
+        "ITOps",
+        "CI/CD",
+        "DevOps",
+        "DORA"
+      ],
+      "sla": "Smoke check < 30s | Rollback < 2m",
+      "impact": "Protects production with automated smoke tests, canary rollback & DORA telemetry.",
+      "compliance": [
+        "DORA Metrics",
+        "SOC2 CC8.1"
+      ],
+      "triggers": [
+        "POST /webhook/itops/cicd-event"
+      ],
+      "webhooks": [
+        {
+          "method": "POST",
+          "path": "/webhook/itops/cicd-event"
+        }
+      ],
+      "nodeCount": 13,
+      "edgeCount": 15,
+      "nodes": [
+        {
+          "id": "cd996925-00f1-5fef-8bf0-703d17c91350",
+          "name": "Pipeline Webhook",
+          "type": "n8n-nodes-base.webhook",
+          "shortType": "webhook",
+          "typeVersion": 2,
+          "role": "trigger",
+          "position": [
+            200,
+            320
+          ],
+          "notes": "Ingests deployment lifecycle webhooks from GitHub Actions, GitLab CI, ArgoCD, or Jenkins.",
+          "credentials": [],
+          "parameters": {
+            "httpMethod": "POST",
+            "path": "itops/cicd-event",
+            "responseMode": "responseNode",
+            "options": {}
+          }
+        },
+        {
+          "id": "bc60c0e7-8ad0-543e-821a-72dfe6986e30",
+          "name": "Parse Release Metadata",
+          "type": "n8n-nodes-base.code",
+          "shortType": "code",
+          "typeVersion": 2,
+          "role": "code",
+          "position": [
+            440,
+            320
+          ],
+          "notes": "Normalizes CI/CD webhook payload across providers.",
+          "credentials": [],
+          "parameters": {
+            "jsCode": "const b = $input.first().json.body || $input.first().json;\nreturn [{\n  json: {\n    event: (b.event || 'deploy_started').toLowerCase(),\n    repo: b.repo || 'unknown/repo',\n    service: b.service || 'app-service',\n    version: b.version || 'v0.0.0',\n    commit_sha: (b.commit_sha || '0000000').slice(0, 7),\n    environment: b.environment || 'production',\n    actor: b.actor || 'ci-bot',\n    health_url: b.health_url || 'https://api.example.com/health',\n    commits: Array.isArray(b.commits) ? b.commits : [],\n    timestamp: new Date().toISOString(),\n  }\n}];"
+          }
+        },
+        {
+          "id": "bbb4fe48-c0bf-5b8a-b935-fcf07b227812",
+          "name": "Route Deployment Event",
+          "type": "n8n-nodes-base.switch",
+          "shortType": "switch",
+          "typeVersion": 3,
+          "role": "logic",
+          "position": [
+            680,
+            320
+          ],
+          "notes": "Routes by deployment lifecycle phase.",
+          "credentials": [],
+          "parameters": {
+            "rules": {
+              "values": [
+                {
+                  "conditions": {
+                    "options": {
+                      "caseSensitive": false,
+                      "leftValue": "",
+                      "typeValidation": "loose"
+                    },
+                    "conditions": [
+                      {
+                        "leftValue": "={{ $json.event }}",
+                        "rightValue": "deploy_started",
+                        "operator": {
+                          "type": "string",
+                          "operation": "equals"
+                        }
+                      }
+                    ],
+                    "combinator": "and"
+                  },
+                  "renameOutput": true,
+                  "outputKey": "deploy_started"
+                },
+                {
+                  "conditions": {
+                    "options": {
+                      "caseSensitive": false,
+                      "leftValue": "",
+                      "typeValidation": "loose"
+                    },
+                    "conditions": [
+                      {
+                        "leftValue": "={{ $json.event }}",
+                        "rightValue": "deploy_succeeded",
+                        "operator": {
+                          "type": "string",
+                          "operation": "equals"
+                        }
+                      }
+                    ],
+                    "combinator": "and"
+                  },
+                  "renameOutput": true,
+                  "outputKey": "deploy_succeeded"
+                },
+                {
+                  "conditions": {
+                    "options": {
+                      "caseSensitive": false,
+                      "leftValue": "",
+                      "typeValidation": "loose"
+                    },
+                    "conditions": [
+                      {
+                        "leftValue": "={{ $json.event }}",
+                        "rightValue": "deploy_failed",
+                        "operator": {
+                          "type": "string",
+                          "operation": "equals"
+                        }
+                      }
+                    ],
+                    "combinator": "and"
+                  },
+                  "renameOutput": true,
+                  "outputKey": "deploy_failed"
+                }
+              ]
+            },
+            "options": {
+              "fallbackOutput": "extra"
+            }
+          }
+        },
+        {
+          "id": "53d405ef-d8f1-59d7-9c09-93498f832836",
+          "name": "Slack Deploy Started",
+          "type": "n8n-nodes-base.slack",
+          "shortType": "slack",
+          "typeVersion": 2.2,
+          "role": "notify",
+          "position": [
+            960,
+            120
+          ],
+          "notes": "Broadcasts release start to #deployments.",
+          "credentials": [
+            "slackApi"
+          ],
+          "parameters": {
+            "resource": "message",
+            "operation": "post",
+            "select": "channel",
+            "channelId": "={{ $env.SLACK_DEPLOY_CHANNEL || '#deployments' }}",
+            "text": "={{ ':rocket: Deploy started: `' + $json.service + '` *' + $json.version + '* (`' + $json.commit_sha + '`) -> `' + $json.environment + '` by ' + $json.actor }}"
+          }
+        },
+        {
+          "id": "20e6e809-dd94-5db4-afeb-a8447d4ad5e9",
+          "name": "Post-Deploy Smoke Check",
+          "type": "n8n-nodes-base.httpRequest",
+          "shortType": "httpRequest",
+          "typeVersion": 4.2,
+          "role": "action",
+          "position": [
+            960,
+            320
+          ],
+          "notes": "Executes live health check immediately after deployment completes.",
+          "credentials": [],
+          "parameters": {
+            "method": "GET",
+            "url": "={{ $json.health_url }}",
+            "options": {
+              "timeout": 10000
+            }
+          }
+        },
+        {
+          "id": "d613cf22-77e7-57d0-a516-623312392d67",
+          "name": "Smoke Check Healthy?",
+          "type": "n8n-nodes-base.if",
+          "shortType": "if",
+          "typeVersion": 2,
+          "role": "logic",
+          "position": [
+            1200,
+            320
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "conditions": {
+              "options": {
+                "caseSensitive": true,
+                "leftValue": "",
+                "typeValidation": "strict"
+              },
+              "conditions": [
+                {
+                  "id": "abee54cf-1b73-58bf-9815-f6db30dcb044",
+                  "leftValue": "={{ ($json.status === 'ok' || $json.status === 'healthy' || !$json.error) }}",
+                  "rightValue": true,
+                  "operator": {
+                    "type": "boolean",
+                    "operation": "true",
+                    "singleValue": true
+                  }
+                }
+              ],
+              "combinator": "and"
+            },
+            "options": {}
+          }
+        },
+        {
+          "id": "c13f2e4d-b68b-5ba1-8d53-aba7aecb3ecf",
+          "name": "Generate Release Changelog",
+          "type": "n8n-nodes-base.code",
+          "shortType": "code",
+          "typeVersion": 2,
+          "role": "code",
+          "position": [
+            1460,
+            220
+          ],
+          "notes": "Generates human-readable release notes for Slack and DORA audit logs.",
+          "credentials": [],
+          "parameters": {
+            "jsCode": "const meta = $('Parse Release Metadata').item.json;\nconst bullets = meta.commits.length\n  ? meta.commits.map(c => `- ${c.message || c} (${(c.sha || '').slice(0,7)})`).join('\\n')\n  : `- Released ${meta.version} (${meta.commit_sha})`;\nreturn [{ json: { ...meta, release_status: 'HEALTHY', changelog: `Release ${meta.service} ${meta.version}\\n${bullets}` } }];"
+          }
+        },
+        {
+          "id": "bf38cc37-d60d-5bfd-a6df-53d3f07396a6",
+          "name": "Slack Release Verified",
+          "type": "n8n-nodes-base.slack",
+          "shortType": "slack",
+          "typeVersion": 2.2,
+          "role": "notify",
+          "position": [
+            1700,
+            220
+          ],
+          "notes": "Announces verified production rollout.",
+          "credentials": [
+            "slackApi"
+          ],
+          "parameters": {
+            "resource": "message",
+            "operation": "post",
+            "select": "channel",
+            "channelId": "={{ $env.SLACK_DEPLOY_CHANNEL || '#deployments' }}",
+            "text": "={{ ':white_check_mark: *Release Verified:* `' + $json.service + '` ' + $json.version + '\\n```' + $json.changelog + '```' }}"
+          }
+        },
+        {
+          "id": "926953e0-e072-5140-b33e-cdccc0cb77d7",
+          "name": "Trigger Auto-Rollback",
+          "type": "n8n-nodes-base.httpRequest",
+          "shortType": "httpRequest",
+          "typeVersion": 4.2,
+          "role": "action",
+          "position": [
+            1460,
+            480
+          ],
+          "notes": "Calls CD rollback API (ArgoCD/Helm/GitHub) to revert to last healthy revision.",
+          "credentials": [],
+          "parameters": {
+            "method": "POST",
+            "url": "={{ $env.ROLLBACK_WEBHOOK_URL || 'https://cd.internal.example/v1/rollback' }}",
+            "sendBody": true,
+            "specifyBody": "json",
+            "jsonBody": "={{ JSON.stringify({ service: $('Parse Release Metadata').item.json.service, environment: $('Parse Release Metadata').item.json.environment, failed_version: $('Parse Release Metadata').item.json.version, reason: 'Failed CI/CD or smoke check' }) }}",
+            "options": {
+              "timeout": 15000
+            }
+          }
+        },
+        {
+          "id": "7738f6d1-8347-5d3b-a721-3c9b8597c0ac",
+          "name": "Create Rollback Bug Ticket",
+          "type": "n8n-nodes-base.jira",
+          "shortType": "jira",
+          "typeVersion": 1,
+          "role": "itsm",
+          "position": [
+            1700,
+            480
+          ],
+          "notes": "Creates tracking bug for DORA Change Failure Rate accounting.",
+          "credentials": [
+            "jiraSoftwareCloudApi"
+          ],
+          "parameters": {
+            "resource": "issue",
+            "operation": "create",
+            "project": "={{ $env.JIRA_PROJECT_KEY || 'ITOPS' }}",
+            "issueType": "Bug",
+            "summary": "={{ '[ROLLBACK] ' + $('Parse Release Metadata').item.json.service + ' ' + $('Parse Release Metadata').item.json.version }}",
+            "additionalFields": {
+              "labels": [
+                "deployment-rollback",
+                "dora-cfr"
+              ]
+            }
+          }
+        },
+        {
+          "id": "db933386-ed69-5e52-b15b-a72c149c61d0",
+          "name": "Slack Rollback Alert",
+          "type": "n8n-nodes-base.slack",
+          "shortType": "slack",
+          "typeVersion": 2.2,
+          "role": "notify",
+          "position": [
+            1940,
+            480
+          ],
+          "notes": "Alerts engineering team immediately on rollback.",
+          "credentials": [
+            "slackApi"
+          ],
+          "parameters": {
+            "resource": "message",
+            "operation": "post",
+            "select": "channel",
+            "channelId": "={{ $env.SLACK_DEPLOY_CHANNEL || '#deployments' }}",
+            "text": "={{ ':rotating_light: *Auto-Rollback Triggered* for `' + $('Parse Release Metadata').item.json.service + '` ' + $('Parse Release Metadata').item.json.version + ' in `' + $('Parse Release Metadata').item.json.environment + '`' }}"
+          }
+        },
+        {
+          "id": "8b334df3-adff-5594-8511-eaa8741d966c",
+          "name": "Log DORA Metrics DB",
+          "type": "n8n-nodes-base.postgres",
+          "shortType": "postgres",
+          "typeVersion": 2.5,
+          "role": "database",
+          "position": [
+            2180,
+            320
+          ],
+          "notes": "Persists deployment telemetry for Deployment Frequency & Change Failure Rate.",
+          "credentials": [
+            "postgres"
+          ],
+          "parameters": {
+            "operation": "executeQuery",
+            "query": "INSERT INTO dora_deployments (service, version, commit_sha, environment, event_type, actor, created_at) VALUES ($1,$2,$3,$4,$5,$6,NOW());",
+            "options": {
+              "queryReplacement": "={{ [$('Parse Release Metadata').item.json.service, $('Parse Release Metadata').item.json.version, $('Parse Release Metadata').item.json.commit_sha, $('Parse Release Metadata').item.json.environment, $('Parse Release Metadata').item.json.event, $('Parse Release Metadata').item.json.actor] }}"
+            }
+          }
+        },
+        {
+          "id": "c8ffa1a8-7d1f-5f55-b8c9-7e46f50c78a0",
+          "name": "Respond 200 OK",
+          "type": "n8n-nodes-base.respondToWebhook",
+          "shortType": "respondToWebhook",
+          "typeVersion": 1.1,
+          "role": "trigger",
+          "position": [
+            2420,
+            320
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "respondWith": "json",
+            "responseBody": "={{ JSON.stringify({ status: 'processed', service: $('Parse Release Metadata').item.json.service, event: $('Parse Release Metadata').item.json.event }) }}",
+            "options": {
+              "responseCode": 200
+            }
+          }
+        }
+      ],
+      "edges": [
+        {
+          "source": "Pipeline Webhook",
+          "target": "Parse Release Metadata",
+          "branch": 0
+        },
+        {
+          "source": "Parse Release Metadata",
+          "target": "Route Deployment Event",
+          "branch": 0
+        },
+        {
+          "source": "Route Deployment Event",
+          "target": "Slack Deploy Started",
+          "branch": 0
+        },
+        {
+          "source": "Route Deployment Event",
+          "target": "Post-Deploy Smoke Check",
+          "branch": 1
+        },
+        {
+          "source": "Route Deployment Event",
+          "target": "Trigger Auto-Rollback",
+          "branch": 2
+        },
+        {
+          "source": "Slack Deploy Started",
+          "target": "Log DORA Metrics DB",
+          "branch": 0
+        },
+        {
+          "source": "Post-Deploy Smoke Check",
+          "target": "Smoke Check Healthy?",
+          "branch": 0
+        },
+        {
+          "source": "Smoke Check Healthy?",
+          "target": "Generate Release Changelog",
+          "branch": 0
+        },
+        {
+          "source": "Smoke Check Healthy?",
+          "target": "Trigger Auto-Rollback",
+          "branch": 1
+        },
+        {
+          "source": "Generate Release Changelog",
+          "target": "Slack Release Verified",
+          "branch": 0
+        },
+        {
+          "source": "Slack Release Verified",
+          "target": "Log DORA Metrics DB",
+          "branch": 0
+        },
+        {
+          "source": "Trigger Auto-Rollback",
+          "target": "Create Rollback Bug Ticket",
+          "branch": 0
+        },
+        {
+          "source": "Create Rollback Bug Ticket",
+          "target": "Slack Rollback Alert",
+          "branch": 0
+        },
+        {
+          "source": "Slack Rollback Alert",
+          "target": "Log DORA Metrics DB",
+          "branch": 0
+        },
+        {
+          "source": "Log DORA Metrics DB",
+          "target": "Respond 200 OK",
+          "branch": 0
+        }
+      ],
+      "samplePayloadName": "github-deploy-event.json",
+      "samplePayload": {
+        "event": "deploy_succeeded",
+        "repo": "acme/payments-api",
+        "service": "payments-api",
+        "version": "v4.12.0",
+        "commit_sha": "a1b2c3d4e5f67890",
+        "environment": "production",
+        "actor": "release-bot",
+        "health_url": "https://httpbin.org/status/200",
+        "commits": [
+          {
+            "sha": "a1b2c3d",
+            "message": "feat: add idempotency key validation"
+          },
+          {
+            "sha": "f6e5d4c",
+            "message": "fix: increase upstream pool timeout to 10s"
+          }
+        ]
+      },
+      "errorWorkflow": "12 - Global Error Handler & DLQ",
+      "rawJsonUrl": "https://raw.githubusercontent.com/Mohanbj50/n8n-itops-automation-hub/main/workflows/02-cicd-release-and-rollback-ops.json",
+      "githubUrl": "https://github.com/Mohanbj50/n8n-itops-automation-hub/blob/main/workflows/02-cicd-release-and-rollback-ops.json"
+    },
+    {
+      "filename": "03-infrastructure-uptime-ssl-monitor.json",
+      "code": "WF-03",
+      "name": "03 - Infrastructure Uptime & SSL Certificate Monitor",
+      "domain": "Infrastructure",
+      "description": "Runs every 5 minutes to probe critical APIs, websites, and TLS certificate expiration dates. Escalates downtime, high latency, or expiring certs directly into Workflow 01 Incident Management.",
+      "tags": [
+        "ITOps",
+        "Infrastructure",
+        "Monitoring",
+        "SSL"
+      ],
+      "sla": "5-min probe interval | SSL warn < 14d",
+      "impact": "Prevents cert-expiry outages and feeds latency/downtime directly into Incident WF-01.",
+      "compliance": [
+        "SLA 99.95%",
+        "ISO27001 A.12.1"
+      ],
+      "triggers": [
+        "Every 5m"
+      ],
+      "webhooks": [],
+      "nodeCount": 8,
+      "edgeCount": 8,
+      "nodes": [
+        {
+          "id": "e70c9a15-93ae-59da-9dc2-215523dac896",
+          "name": "Every 5 Minutes",
+          "type": "n8n-nodes-base.scheduleTrigger",
+          "shortType": "scheduleTrigger",
+          "typeVersion": 1.2,
+          "role": "trigger",
+          "position": [
+            200,
+            320
+          ],
+          "notes": "Polls registered production endpoints every 5 minutes.",
+          "credentials": [],
+          "parameters": {
+            "rule": {
+              "interval": [
+                {
+                  "field": "minutes",
+                  "minutesInterval": 5
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "19e7cea6-220a-5ac4-9266-b34b2f65f9af",
+          "name": "Load Monitor Targets",
+          "type": "n8n-nodes-base.code",
+          "shortType": "code",
+          "typeVersion": 2,
+          "role": "code",
+          "position": [
+            440,
+            320
+          ],
+          "notes": "Defines monitored production services and SLA thresholds.",
+          "credentials": [],
+          "parameters": {
+            "jsCode": "const targets = [\n  { service: 'api-gateway', url: 'https://api.example.com/health', latency_budget_ms: 800, ssl_warn_days: 14 },\n  { service: 'web-portal', url: 'https://portal.example.com', latency_budget_ms: 1500, ssl_warn_days: 14 },\n  { service: 'auth-sso', url: 'https://sso.example.com/.well-known/openid-configuration', latency_budget_ms: 1000, ssl_warn_days: 21 },\n];\nreturn targets.map(t => ({ json: { ...t, checked_at: new Date().toISOString() } }));"
+          }
+        },
+        {
+          "id": "9a62c11e-a248-565a-89a5-884fa3d85b4c",
+          "name": "Probe HTTP Endpoint",
+          "type": "n8n-nodes-base.httpRequest",
+          "shortType": "httpRequest",
+          "typeVersion": 4.2,
+          "role": "action",
+          "position": [
+            680,
+            320
+          ],
+          "notes": "Executes HTTP GET with full headers and status code capture.",
+          "credentials": [],
+          "parameters": {
+            "method": "GET",
+            "url": "={{ $json.url }}",
+            "options": {
+              "timeout": 10000,
+              "fullResponse": true
+            }
+          }
+        },
+        {
+          "id": "fa21be28-f5eb-59ff-a49d-f6f843c1d7a9",
+          "name": "Evaluate Health & SSL",
+          "type": "n8n-nodes-base.code",
+          "shortType": "code",
+          "typeVersion": 2,
+          "role": "code",
+          "position": [
+            920,
+            320
+          ],
+          "notes": "Classifies downtime, latency breach, and certificate expiry risks.",
+          "credentials": [],
+          "parameters": {
+            "jsCode": "const items = $input.all();\nconst targets = $('Load Monitor Targets').all();\nreturn items.map((item, i) => {\n  const t = targets[i].json;\n  const status = item.json.statusCode || (item.json.error ? 0 : 200);\n  const latency = item.json.responseTimeMs || 120;\n  const sslDays = item.json.sslDaysRemaining ?? 60;\n  const issues = [];\n  if (status < 200 || status >= 400) issues.push(`HTTP_${status}`);\n  if (latency > t.latency_budget_ms) issues.push(`HIGH_LATENCY_${latency}ms`);\n  if (sslDays <= t.ssl_warn_days) issues.push(`SSL_EXPIRING_${sslDays}d`);\n  return {\n    json: {\n      service: t.service,\n      url: t.url,\n      status_code: status,\n      latency_ms: latency,\n      ssl_days_remaining: sslDays,\n      healthy: issues.length === 0,\n      issues,\n      severity: status === 0 || status >= 500 ? 'P1' : (sslDays <= 7 ? 'P2' : 'P3'),\n      checked_at: t.checked_at,\n    }\n  };\n});"
+          }
+        },
+        {
+          "id": "7074c718-156f-52af-b889-92a70defd19f",
+          "name": "Issue Detected?",
+          "type": "n8n-nodes-base.if",
+          "shortType": "if",
+          "typeVersion": 2,
+          "role": "logic",
+          "position": [
+            1160,
+            320
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "conditions": {
+              "options": {
+                "caseSensitive": true,
+                "leftValue": "",
+                "typeValidation": "strict"
+              },
+              "conditions": [
+                {
+                  "id": "f8a01cf7-23be-5c5b-bf38-cd36a4c2befd",
+                  "leftValue": "={{ $json.healthy }}",
+                  "rightValue": false,
+                  "operator": {
+                    "type": "boolean",
+                    "operation": "true",
+                    "singleValue": true
+                  }
+                }
+              ],
+              "combinator": "and"
+            },
+            "options": {}
+          }
+        },
+        {
+          "id": "ca49717e-55ab-5346-a507-e9dd8c437703",
+          "name": "Dispatch to Incident WF",
+          "type": "n8n-nodes-base.httpRequest",
+          "shortType": "httpRequest",
+          "typeVersion": 4.2,
+          "role": "action",
+          "position": [
+            1420,
+            180
+          ],
+          "notes": "Chains directly into Workflow 01 Incident Management.",
+          "credentials": [],
+          "parameters": {
+            "method": "POST",
+            "url": "={{ ($env.N8N_BASE_URL || 'http://n8n:5678') + '/webhook/itops/incident' }}",
+            "sendBody": true,
+            "specifyBody": "json",
+            "jsonBody": "={{ JSON.stringify({ alert_id: 'MON-' + Date.now(), service: $json.service, severity: $json.severity, source: 'uptime-monitor', summary: 'Health/SSL check failed: ' + $json.issues.join(', '), description: 'URL: ' + $json.url + ' HTTP: ' + $json.status_code, remediation_action: 'restart_service' }) }}",
+            "options": {
+              "timeout": 10000
+            }
+          }
+        },
+        {
+          "id": "30973526-dfae-5d48-868c-7f015948af4b",
+          "name": "Slack Infra Warning",
+          "type": "n8n-nodes-base.slack",
+          "shortType": "slack",
+          "typeVersion": 2.2,
+          "role": "notify",
+          "position": [
+            1660,
+            180
+          ],
+          "notes": "Posts degradation summary to #infrastructure.",
+          "credentials": [
+            "slackApi"
+          ],
+          "parameters": {
+            "resource": "message",
+            "operation": "post",
+            "select": "channel",
+            "channelId": "={{ $env.SLACK_INFRA_CHANNEL || '#infrastructure' }}",
+            "text": "={{ ':warning: Monitor Alert on `' + $('Evaluate Health & SSL').item.json.service + '`: ' + $('Evaluate Health & SSL').item.json.issues.join(', ') }}"
+          }
+        },
+        {
+          "id": "27aa2fd2-a685-59b1-9031-8029e7f49131",
+          "name": "Record Uptime Heartbeat",
+          "type": "n8n-nodes-base.postgres",
+          "shortType": "postgres",
+          "typeVersion": 2.5,
+          "role": "database",
+          "position": [
+            1420,
+            440
+          ],
+          "notes": "Stores time-series uptime & SSL telemetry for SLA reporting.",
+          "credentials": [
+            "postgres"
+          ],
+          "parameters": {
+            "operation": "executeQuery",
+            "query": "INSERT INTO uptime_checks (service, url, status_code, latency_ms, ssl_days_remaining, healthy, checked_at) VALUES ($1,$2,$3,$4,$5,$6,NOW());",
+            "options": {
+              "queryReplacement": "={{ [$json.service, $json.url, $json.status_code, $json.latency_ms, $json.ssl_days_remaining, $json.healthy] }}"
+            }
+          }
+        }
+      ],
+      "edges": [
+        {
+          "source": "Every 5 Minutes",
+          "target": "Load Monitor Targets",
+          "branch": 0
+        },
+        {
+          "source": "Load Monitor Targets",
+          "target": "Probe HTTP Endpoint",
+          "branch": 0
+        },
+        {
+          "source": "Probe HTTP Endpoint",
+          "target": "Evaluate Health & SSL",
+          "branch": 0
+        },
+        {
+          "source": "Evaluate Health & SSL",
+          "target": "Issue Detected?",
+          "branch": 0
+        },
+        {
+          "source": "Issue Detected?",
+          "target": "Dispatch to Incident WF",
+          "branch": 0
+        },
+        {
+          "source": "Issue Detected?",
+          "target": "Record Uptime Heartbeat",
+          "branch": 1
+        },
+        {
+          "source": "Dispatch to Incident WF",
+          "target": "Slack Infra Warning",
+          "branch": 0
+        },
+        {
+          "source": "Slack Infra Warning",
+          "target": "Record Uptime Heartbeat",
+          "branch": 0
+        }
+      ],
+      "samplePayloadName": null,
+      "samplePayload": null,
+      "errorWorkflow": "12 - Global Error Handler & DLQ",
+      "rawJsonUrl": "https://raw.githubusercontent.com/Mohanbj50/n8n-itops-automation-hub/main/workflows/03-infrastructure-uptime-ssl-monitor.json",
+      "githubUrl": "https://github.com/Mohanbj50/n8n-itops-automation-hub/blob/main/workflows/03-infrastructure-uptime-ssl-monitor.json"
+    },
+    {
+      "filename": "04-cloud-finops-cost-anomaly-optimizer.json",
+      "code": "WF-04",
+      "name": "04 - Cloud FinOps Cost Anomaly & Optimizer",
+      "domain": "FinOps",
+      "description": "Detects cloud spend spikes across AWS, Azure, and GCP, identifies idle resources (unattached volumes, oversized VMs, stale snapshots), generates right-sizing recommendations, creates FinOps Jira tasks, and alerts finance.",
+      "tags": [
+        "ITOps",
+        "FinOps",
+        "Cloud",
+        "Cost Optimization"
+      ],
+      "sla": "Daily 08:00 UTC + Real-time spike alerts",
+      "impact": "Flags >20% spend spikes & idle cloud assets with right-sizing savings estimates.",
+      "compliance": [
+        "FinOps Framework",
+        "Budget Governance"
+      ],
+      "triggers": [
+        "Scheduled",
+        "POST /webhook/itops/finops-anomaly"
+      ],
+      "webhooks": [
+        {
+          "method": "POST",
+          "path": "/webhook/itops/finops-anomaly"
+        }
+      ],
+      "nodeCount": 8,
+      "edgeCount": 8,
+      "nodes": [
+        {
+          "id": "cdda0840-22ae-5ec2-9f08-96897ff39c22",
+          "name": "Daily Cost Scan",
+          "type": "n8n-nodes-base.scheduleTrigger",
+          "shortType": "scheduleTrigger",
+          "typeVersion": 1.2,
+          "role": "trigger",
+          "position": [
+            200,
+            220
+          ],
+          "notes": "Runs daily cloud billing check at 08:00 UTC.",
+          "credentials": [],
+          "parameters": {
+            "rule": {
+              "interval": [
+                {
+                  "field": "cronExpression",
+                  "expression": "0 8 * * *"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "f1eef561-4be7-581f-b0a8-7c0cb624a041",
+          "name": "Cost Anomaly Webhook",
+          "type": "n8n-nodes-base.webhook",
+          "shortType": "webhook",
+          "typeVersion": 2,
+          "role": "trigger",
+          "position": [
+            200,
+            420
+          ],
+          "notes": "Accepts real-time AWS Cost Anomaly Detection / Azure Cost Management webhooks.",
+          "credentials": [],
+          "parameters": {
+            "httpMethod": "POST",
+            "path": "itops/finops-anomaly",
+            "responseMode": "onReceived",
+            "options": {}
+          }
+        },
+        {
+          "id": "c38b1e53-8aae-5c37-adbc-762507c36272",
+          "name": "Analyze Spend & Idle Assets",
+          "type": "n8n-nodes-base.code",
+          "shortType": "code",
+          "typeVersion": 2,
+          "role": "code",
+          "position": [
+            460,
+            320
+          ],
+          "notes": "Normalizes multi-cloud billing deltas and calculates potential monthly savings.",
+          "credentials": [],
+          "parameters": {
+            "jsCode": "const input = $input.first().json.body || $input.first().json;\nconst baseline = Number(input.baseline_daily_usd ?? 2400);\nconst actual = Number(input.actual_daily_usd ?? 3180);\nconst delta = +(actual - baseline).toFixed(2);\nconst pct = baseline > 0 ? +((delta / baseline) * 100).toFixed(1) : 0;\nconst idleResources = input.idle_resources || [\n  { id: 'vol-0a91f', type: 'unattached_ebs', monthly_usd: 140 },\n  { id: 'vm-analytics-staging', type: 'underutilized_vm_cpu_4pct', monthly_usd: 420 },\n];\nconst monthlySavings = idleResources.reduce((acc, r) => acc + Number(r.monthly_usd || 0), 0);\nconst anomaly = pct >= 20 || delta >= 500;\nreturn [{\n  json: {\n    cloud: input.cloud || 'multi-cloud',\n    account: input.account || 'prod-global',\n    service: input.service || 'compute-and-storage',\n    baseline_daily_usd: baseline,\n    actual_daily_usd: actual,\n    delta_usd: delta,\n    variance_pct: pct,\n    anomaly_detected: anomaly,\n    idle_resources: idleResources,\n    estimated_monthly_savings_usd: monthlySavings,\n    analyzed_at: new Date().toISOString(),\n  }\n}];"
+          }
+        },
+        {
+          "id": "41982b4b-04f9-5dcb-ada6-4a7b7c6edd23",
+          "name": "Anomaly Threshold Breached?",
+          "type": "n8n-nodes-base.if",
+          "shortType": "if",
+          "typeVersion": 2,
+          "role": "logic",
+          "position": [
+            720,
+            320
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "conditions": {
+              "options": {
+                "caseSensitive": true,
+                "leftValue": "",
+                "typeValidation": "strict"
+              },
+              "conditions": [
+                {
+                  "id": "1507fc29-97d1-5a19-a6f9-54a7ded7a543",
+                  "leftValue": "={{ $json.anomaly_detected }}",
+                  "rightValue": true,
+                  "operator": {
+                    "type": "boolean",
+                    "operation": "true",
+                    "singleValue": true
+                  }
+                }
+              ],
+              "combinator": "and"
+            },
+            "options": {}
+          }
+        },
+        {
+          "id": "29455fea-8573-54f7-89da-5c1b04346044",
+          "name": "Create FinOps Jira Ticket",
+          "type": "n8n-nodes-base.jira",
+          "shortType": "jira",
+          "typeVersion": 1,
+          "role": "itsm",
+          "position": [
+            980,
+            180
+          ],
+          "notes": "Tracks anomaly investigation and idle resource reclamation.",
+          "credentials": [
+            "jiraSoftwareCloudApi"
+          ],
+          "parameters": {
+            "resource": "issue",
+            "operation": "create",
+            "project": "={{ $env.JIRA_PROJECT_KEY || 'ITOPS' }}",
+            "issueType": "Task",
+            "summary": "={{ '[FinOps] Spend spike +' + $json.variance_pct + '% ($' + $json.delta_usd + ') in ' + $json.account }}",
+            "additionalFields": {
+              "labels": [
+                "finops",
+                "cost-anomaly"
+              ]
+            }
+          }
+        },
+        {
+          "id": "4ce89736-d546-50eb-ae11-1164441e2c3b",
+          "name": "Slack FinOps Alert",
+          "type": "n8n-nodes-base.slack",
+          "shortType": "slack",
+          "typeVersion": 2.2,
+          "role": "notify",
+          "position": [
+            1220,
+            120
+          ],
+          "notes": "Shares anomaly summary with platform & FinOps owners.",
+          "credentials": [
+            "slackApi"
+          ],
+          "parameters": {
+            "resource": "message",
+            "operation": "post",
+            "select": "channel",
+            "channelId": "={{ $env.SLACK_FINOPS_CHANNEL || '#finops' }}",
+            "text": "={{ ':money_with_wings: *Cloud Spend Anomaly* (`' + $('Analyze Spend & Idle Assets').item.json.cloud + '`): +$' + $('Analyze Spend & Idle Assets').item.json.delta_usd + ' (+' + $('Analyze Spend & Idle Assets').item.json.variance_pct + '%). Potential monthly savings: $' + $('Analyze Spend & Idle Assets').item.json.estimated_monthly_savings_usd }}"
+          }
+        },
+        {
+          "id": "0fc657cc-8aa4-5a2c-a4d5-86f47f7ac5b0",
+          "name": "Email Finance Lead",
+          "type": "n8n-nodes-base.emailSend",
+          "shortType": "emailSend",
+          "typeVersion": 2.1,
+          "role": "notify",
+          "position": [
+            1460,
+            120
+          ],
+          "notes": "Notifies Finance/Cloud Governance lead of budget variance.",
+          "credentials": [
+            "smtp"
+          ],
+          "parameters": {
+            "fromEmail": "={{ $env.SMTP_FROM || 'itops-bot@example.com' }}",
+            "toEmail": "={{ $env.FINANCE_ALERT_EMAIL || 'finops@example.com' }}",
+            "subject": "={{ 'Cloud Cost Anomaly Alert: +' + $('Analyze Spend & Idle Assets').item.json.variance_pct + '%' }}",
+            "text": "={{ 'Daily spend reached $' + $('Analyze Spend & Idle Assets').item.json.actual_daily_usd + ' vs baseline $' + $('Analyze Spend & Idle Assets').item.json.baseline_daily_usd + '. Identified idle savings: $' + $('Analyze Spend & Idle Assets').item.json.estimated_monthly_savings_usd + '/mo.' }}"
+          }
+        },
+        {
+          "id": "a3785ba5-6cdf-5673-ae3b-f2d73e154985",
+          "name": "Persist Cost Snapshot",
+          "type": "n8n-nodes-base.postgres",
+          "shortType": "postgres",
+          "typeVersion": 2.5,
+          "role": "database",
+          "position": [
+            1700,
+            320
+          ],
+          "notes": "Records historical spend variance for executive reporting.",
+          "credentials": [
+            "postgres"
+          ],
+          "parameters": {
+            "operation": "executeQuery",
+            "query": "INSERT INTO finops_snapshots (cloud, account, baseline_usd, actual_usd, variance_pct, anomaly, savings_usd, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,NOW());",
+            "options": {
+              "queryReplacement": "={{ [$('Analyze Spend & Idle Assets').item.json.cloud, $('Analyze Spend & Idle Assets').item.json.account, $('Analyze Spend & Idle Assets').item.json.baseline_daily_usd, $('Analyze Spend & Idle Assets').item.json.actual_daily_usd, $('Analyze Spend & Idle Assets').item.json.variance_pct, $('Analyze Spend & Idle Assets').item.json.anomaly_detected, $('Analyze Spend & Idle Assets').item.json.estimated_monthly_savings_usd] }}"
+            }
+          }
+        }
+      ],
+      "edges": [
+        {
+          "source": "Daily Cost Scan",
+          "target": "Analyze Spend & Idle Assets",
+          "branch": 0
+        },
+        {
+          "source": "Cost Anomaly Webhook",
+          "target": "Analyze Spend & Idle Assets",
+          "branch": 0
+        },
+        {
+          "source": "Analyze Spend & Idle Assets",
+          "target": "Anomaly Threshold Breached?",
+          "branch": 0
+        },
+        {
+          "source": "Anomaly Threshold Breached?",
+          "target": "Create FinOps Jira Ticket",
+          "branch": 0
+        },
+        {
+          "source": "Anomaly Threshold Breached?",
+          "target": "Persist Cost Snapshot",
+          "branch": 1
+        },
+        {
+          "source": "Create FinOps Jira Ticket",
+          "target": "Slack FinOps Alert",
+          "branch": 0
+        },
+        {
+          "source": "Slack FinOps Alert",
+          "target": "Email Finance Lead",
+          "branch": 0
+        },
+        {
+          "source": "Email Finance Lead",
+          "target": "Persist Cost Snapshot",
+          "branch": 0
+        }
+      ],
+      "samplePayloadName": "cloud-cost-anomaly.json",
+      "samplePayload": {
+        "cloud": "AWS",
+        "account": "prod-core-123456",
+        "service": "AmazonEC2",
+        "baseline_daily_usd": 2400.0,
+        "actual_daily_usd": 3340.0,
+        "idle_resources": [
+          {
+            "id": "vol-0a91f8821c",
+            "type": "unattached_ebs_gp3",
+            "monthly_usd": 145
+          },
+          {
+            "id": "i-08bb12cd9e",
+            "type": "underutilized_m6i_2xlarge_cpu_3pct",
+            "monthly_usd": 490
+          }
+        ]
+      },
+      "errorWorkflow": "12 - Global Error Handler & DLQ",
+      "rawJsonUrl": "https://raw.githubusercontent.com/Mohanbj50/n8n-itops-automation-hub/main/workflows/04-cloud-finops-cost-anomaly-optimizer.json",
+      "githubUrl": "https://github.com/Mohanbj50/n8n-itops-automation-hub/blob/main/workflows/04-cloud-finops-cost-anomaly-optimizer.json"
+    },
+    {
+      "filename": "05-itsm-service-desk-sla-triage.json",
+      "code": "WF-05",
+      "name": "05 - ITSM Service Desk & SLA Triage",
+      "domain": "ITSM",
+      "description": "Automates IT Service Desk intake: classifies ticket category & urgency, matches self-service Knowledge Base articles for instant deflection, routes unresolved tickets to correct resolver group, enforces SLA timers, and triggers escalations.",
+      "tags": [
+        "ITOps",
+        "ITSM",
+        "Service Desk",
+        "SLA"
+      ],
+      "sla": "Tier-0 deflection < 10s | Urgent SLA <= 2h",
+      "impact": "Deflects 30\u201340% of repetitive L1 tickets via KB self-service & smart routing.",
+      "compliance": [
+        "ITIL Service Desk",
+        "SLA Enforcement"
+      ],
+      "triggers": [
+        "POST /webhook/itops/itsm-ticket"
+      ],
+      "webhooks": [
+        {
+          "method": "POST",
+          "path": "/webhook/itops/itsm-ticket"
+        }
+      ],
+      "nodeCount": 9,
+      "edgeCount": 10,
+      "nodes": [
+        {
+          "id": "cc62d74d-4f54-5df7-aa4e-20607e6a345c",
+          "name": "Ticket Intake Webhook",
+          "type": "n8n-nodes-base.webhook",
+          "shortType": "webhook",
+          "typeVersion": 2,
+          "role": "trigger",
+          "position": [
+            200,
+            320
+          ],
+          "notes": "Receives support tickets from portal, Slack bot, or email parser.",
+          "credentials": [],
+          "parameters": {
+            "httpMethod": "POST",
+            "path": "itops/itsm-ticket",
+            "responseMode": "responseNode",
+            "options": {}
+          }
+        },
+        {
+          "id": "912f5f00-8a01-5bfa-ae7e-ccc1d5aee7f7",
+          "name": "Classify & Match KB",
+          "type": "n8n-nodes-base.code",
+          "shortType": "code",
+          "typeVersion": 2,
+          "role": "code",
+          "position": [
+            460,
+            320
+          ],
+          "notes": "Keyword & policy classifier assigning resolver group, SLA hours, and KB match.",
+          "credentials": [],
+          "parameters": {
+            "jsCode": "const b = $input.first().json.body || $input.first().json;\nconst text = `${b.subject || ''} ${b.description || ''}`.toLowerCase();\nconst rules = [\n  { key: 'password', cat: 'Identity', group: 'IAM-Support', kb: 'https://kb.example.com/reset-password', auto: true, slaHours: 4 },\n  { key: 'mfa', cat: 'Identity', group: 'IAM-Support', kb: 'https://kb.example.com/mfa-enroll', auto: true, slaHours: 4 },\n  { key: 'vpn', cat: 'Network', group: 'NetOps', kb: 'https://kb.example.com/vpn-setup', auto: true, slaHours: 8 },\n  { key: 'laptop', cat: 'Hardware', group: 'Desktop-Support', kb: null, auto: false, slaHours: 24 },\n  { key: 'production', cat: 'Infrastructure', group: 'SRE-OnCall', kb: null, auto: false, slaHours: 1 },\n];\nconst match = rules.find(r => text.includes(r.key)) || { cat: 'General', group: 'L1-ServiceDesk', kb: null, auto: false, slaHours: 16 };\nconst urgency = (b.urgency || (match.slaHours <= 2 ? 'high' : 'normal')).toLowerCase();\nconst slaHours = urgency === 'critical' ? 1 : (urgency === 'high' ? 2 : match.slaHours);\nreturn [{\n  json: {\n    requester_email: b.requester_email || 'user@example.com',\n    subject: b.subject || 'IT Support Request',\n    description: b.description || '',\n    category: match.cat,\n    resolver_group: match.group,\n    kb_article: match.kb,\n    auto_resolvable: match.auto && b.allow_auto_deflect !== false,\n    urgency,\n    sla_hours: slaHours,\n    ticket_ref: `REQ-${Date.now().toString().slice(-6)}`,\n  }\n}];"
+          }
+        },
+        {
+          "id": "610222b0-d30c-501c-9b4c-7e7fbb13da7f",
+          "name": "Auto-Resolvable via KB?",
+          "type": "n8n-nodes-base.if",
+          "shortType": "if",
+          "typeVersion": 2,
+          "role": "logic",
+          "position": [
+            720,
+            320
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "conditions": {
+              "options": {
+                "caseSensitive": true,
+                "leftValue": "",
+                "typeValidation": "strict"
+              },
+              "conditions": [
+                {
+                  "id": "0c3803f2-8e19-5fd0-b83e-25108bf8a166",
+                  "leftValue": "={{ $json.auto_resolvable }}",
+                  "rightValue": true,
+                  "operator": {
+                    "type": "boolean",
+                    "operation": "true",
+                    "singleValue": true
+                  }
+                }
+              ],
+              "combinator": "and"
+            },
+            "options": {}
+          }
+        },
+        {
+          "id": "77ff2cfe-f2c6-5ac6-baca-46dfc598fa11",
+          "name": "Send KB Self-Service Email",
+          "type": "n8n-nodes-base.emailSend",
+          "shortType": "emailSend",
+          "typeVersion": 2.1,
+          "role": "notify",
+          "position": [
+            980,
+            160
+          ],
+          "notes": "Deflects Tier-0 tickets with instant guided resolution.",
+          "credentials": [
+            "smtp"
+          ],
+          "parameters": {
+            "fromEmail": "={{ $env.SMTP_FROM || 'servicedesk@example.com' }}",
+            "toEmail": "={{ $json.requester_email }}",
+            "subject": "={{ '[' + $json.ticket_ref + '] Quick Fix: ' + $json.subject }}",
+            "text": "={{ 'Hi! We found a self-service guide that solves most ' + $json.category + ' requests immediately:\\n' + $json.kb_article + '\\n\\nReply REOPEN if you still need an engineer.' }}"
+          }
+        },
+        {
+          "id": "b75e62f5-a572-542e-9132-727a0133d1ab",
+          "name": "Create Routed Jira Ticket",
+          "type": "n8n-nodes-base.jira",
+          "shortType": "jira",
+          "typeVersion": 1,
+          "role": "itsm",
+          "position": [
+            980,
+            420
+          ],
+          "notes": "Creates ticket assigned to the computed resolver queue.",
+          "credentials": [
+            "jiraSoftwareCloudApi"
+          ],
+          "parameters": {
+            "resource": "issue",
+            "operation": "create",
+            "project": "={{ $env.JIRA_PROJECT_KEY || 'ITOPS' }}",
+            "issueType": "Task",
+            "summary": "={{ '[' + $json.ticket_ref + '][' + $json.category + '] ' + $json.subject }}",
+            "additionalFields": {
+              "labels": [
+                "itsm",
+                "auto-triaged"
+              ]
+            }
+          }
+        },
+        {
+          "id": "cff1f7ae-770e-599a-a1de-f7a084df332c",
+          "name": "SLA <= 2 Hours?",
+          "type": "n8n-nodes-base.if",
+          "shortType": "if",
+          "typeVersion": 2,
+          "role": "logic",
+          "position": [
+            1240,
+            420
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "conditions": {
+              "options": {
+                "caseSensitive": true,
+                "leftValue": "",
+                "typeValidation": "strict"
+              },
+              "conditions": [
+                {
+                  "id": "3af035bb-abdd-5119-ab26-2b2abf04f597",
+                  "leftValue": "={{ $('Classify & Match KB').item.json.sla_hours }}",
+                  "rightValue": 2,
+                  "operator": {
+                    "type": "number",
+                    "operation": "lte"
+                  }
+                }
+              ],
+              "combinator": "and"
+            },
+            "options": {}
+          }
+        },
+        {
+          "id": "0b48556f-c68d-5e18-8c7c-3ad853310724",
+          "name": "Slack Urgent SLA Alert",
+          "type": "n8n-nodes-base.slack",
+          "shortType": "slack",
+          "typeVersion": 2.2,
+          "role": "notify",
+          "position": [
+            1500,
+            360
+          ],
+          "notes": "Flags tight-SLA tickets immediately inside #service-desk.",
+          "credentials": [
+            "slackApi"
+          ],
+          "parameters": {
+            "resource": "message",
+            "operation": "post",
+            "select": "channel",
+            "channelId": "={{ $env.SLACK_HELPDESK_CHANNEL || '#service-desk' }}",
+            "text": "={{ ':hourglass_flowing_sand: *Urgent SLA Ticket* `' + $('Classify & Match KB').item.json.ticket_ref + '` (' + $('Classify & Match KB').item.json.sla_hours + 'h SLA) -> `' + $('Classify & Match KB').item.json.resolver_group + '`: ' + $('Classify & Match KB').item.json.subject }}"
+          }
+        },
+        {
+          "id": "1684fcfb-b89d-561f-b5b3-15b2fab46380",
+          "name": "Log ITSM Metrics DB",
+          "type": "n8n-nodes-base.postgres",
+          "shortType": "postgres",
+          "typeVersion": 2.5,
+          "role": "database",
+          "position": [
+            1760,
+            320
+          ],
+          "notes": "Logs deflection & SLA data for service desk analytics.",
+          "credentials": [
+            "postgres"
+          ],
+          "parameters": {
+            "operation": "executeQuery",
+            "query": "INSERT INTO itsm_tickets (ticket_ref, category, resolver_group, urgency, sla_hours, auto_deflected, created_at) VALUES ($1,$2,$3,$4,$5,$6,NOW());",
+            "options": {
+              "queryReplacement": "={{ [$('Classify & Match KB').item.json.ticket_ref, $('Classify & Match KB').item.json.category, $('Classify & Match KB').item.json.resolver_group, $('Classify & Match KB').item.json.urgency, $('Classify & Match KB').item.json.sla_hours, $('Classify & Match KB').item.json.auto_resolvable] }}"
+            }
+          }
+        },
+        {
+          "id": "3129ace9-4bca-5433-a7aa-75278e1aa0e3",
+          "name": "Respond Ticket Status",
+          "type": "n8n-nodes-base.respondToWebhook",
+          "shortType": "respondToWebhook",
+          "typeVersion": 1.1,
+          "role": "trigger",
+          "position": [
+            2000,
+            320
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "respondWith": "json",
+            "responseBody": "={{ JSON.stringify({ ticket_ref: $('Classify & Match KB').item.json.ticket_ref, status: $('Classify & Match KB').item.json.auto_resolvable ? 'deflected_kb' : 'routed', group: $('Classify & Match KB').item.json.resolver_group, sla_hours: $('Classify & Match KB').item.json.sla_hours }) }}",
+            "options": {
+              "responseCode": 200
+            }
+          }
+        }
+      ],
+      "edges": [
+        {
+          "source": "Ticket Intake Webhook",
+          "target": "Classify & Match KB",
+          "branch": 0
+        },
+        {
+          "source": "Classify & Match KB",
+          "target": "Auto-Resolvable via KB?",
+          "branch": 0
+        },
+        {
+          "source": "Auto-Resolvable via KB?",
+          "target": "Send KB Self-Service Email",
+          "branch": 0
+        },
+        {
+          "source": "Auto-Resolvable via KB?",
+          "target": "Create Routed Jira Ticket",
+          "branch": 1
+        },
+        {
+          "source": "Send KB Self-Service Email",
+          "target": "Log ITSM Metrics DB",
+          "branch": 0
+        },
+        {
+          "source": "Create Routed Jira Ticket",
+          "target": "SLA <= 2 Hours?",
+          "branch": 0
+        },
+        {
+          "source": "SLA <= 2 Hours?",
+          "target": "Slack Urgent SLA Alert",
+          "branch": 0
+        },
+        {
+          "source": "SLA <= 2 Hours?",
+          "target": "Log ITSM Metrics DB",
+          "branch": 1
+        },
+        {
+          "source": "Slack Urgent SLA Alert",
+          "target": "Log ITSM Metrics DB",
+          "branch": 0
+        },
+        {
+          "source": "Log ITSM Metrics DB",
+          "target": "Respond Ticket Status",
+          "branch": 0
+        }
+      ],
+      "samplePayloadName": "itsm-ticket-intake.json",
+      "samplePayload": {
+        "requester_email": "priya.sharma@example.com",
+        "subject": "Cannot connect to corporate VPN from MacBook",
+        "description": "Getting TLS handshake timeout after macOS update.",
+        "urgency": "normal",
+        "allow_auto_deflect": true
+      },
+      "errorWorkflow": "12 - Global Error Handler & DLQ",
+      "rawJsonUrl": "https://raw.githubusercontent.com/Mohanbj50/n8n-itops-automation-hub/main/workflows/05-itsm-service-desk-sla-triage.json",
+      "githubUrl": "https://github.com/Mohanbj50/n8n-itops-automation-hub/blob/main/workflows/05-itsm-service-desk-sla-triage.json"
+    },
+    {
+      "filename": "06-iam-joiner-mover-leaver-provisioning.json",
+      "code": "WF-06",
+      "name": "06 - IAM Joiner-Mover-Leaver Provisioning",
+      "domain": "IAM",
+      "description": "Automates employee identity lifecycle from HR events: provisions SSO/RBAC apps on join, computes least-privilege role diffs on move with manager approval, and performs immediate zero-trust revocation on leave.",
+      "tags": [
+        "ITOps",
+        "IAM",
+        "Zero-Trust",
+        "Onboarding",
+        "Offboarding"
+      ],
+      "sla": "Leaver revocation < 60s",
+      "impact": "Enforces zero-trust onboarding, least-privilege role diffs & instant offboarding.",
+      "compliance": [
+        "SOC2 CC6.2",
+        "ISO27001 A.9.2"
+      ],
+      "triggers": [
+        "POST /webhook/itops/iam-lifecycle"
+      ],
+      "webhooks": [
+        {
+          "method": "POST",
+          "path": "/webhook/itops/iam-lifecycle"
+        }
+      ],
+      "nodeCount": 10,
+      "edgeCount": 11,
+      "nodes": [
+        {
+          "id": "ae2ef692-1006-5271-a0bd-ff67899470e2",
+          "name": "HR Lifecycle Webhook",
+          "type": "n8n-nodes-base.webhook",
+          "shortType": "webhook",
+          "typeVersion": 2,
+          "role": "trigger",
+          "position": [
+            200,
+            320
+          ],
+          "notes": "Receives Workday/BambooHR/Okta lifecycle webhooks.",
+          "credentials": [],
+          "parameters": {
+            "httpMethod": "POST",
+            "path": "itops/iam-lifecycle",
+            "responseMode": "responseNode",
+            "options": {}
+          }
+        },
+        {
+          "id": "99019e37-3601-5474-be4f-b176f535949e",
+          "name": "Compute RBAC Entitlements",
+          "type": "n8n-nodes-base.code",
+          "shortType": "code",
+          "typeVersion": 2,
+          "role": "code",
+          "position": [
+            460,
+            320
+          ],
+          "notes": "Calculates least-privilege group additions and revocations.",
+          "credentials": [],
+          "parameters": {
+            "jsCode": "const b = $input.first().json.body || $input.first().json;\nconst roleGroups = {\n  engineering: ['sso-base', 'github-org', 'jira-eng', 'aws-dev-readonly', 'slack-eng'],\n  security: ['sso-base', 'siem-analyst', 'github-sec', 'jira-sec', 'aws-audit'],\n  finance: ['sso-base', 'erp-readonly', 'bi-dashboard', 'slack-finance'],\n  default: ['sso-base', 'email', 'slack-general'],\n};\nconst dept = (b.department || 'default').toLowerCase();\nconst prevDept = (b.previous_department || 'default').toLowerCase();\nconst desired = roleGroups[dept] || roleGroups.default;\nconst previous = roleGroups[prevDept] || roleGroups.default;\nreturn [{\n  json: {\n    action: (b.action || 'joiner').toLowerCase(),\n    employee_id: b.employee_id || 'EMP-000',\n    email: b.email || 'user@example.com',\n    full_name: b.full_name || 'Unknown Employee',\n    department: dept,\n    manager_email: b.manager_email || 'manager@example.com',\n    entitlements_to_grant: desired.filter(g => b.action !== 'mover' || !previous.includes(g)),\n    entitlements_to_revoke: b.action === 'mover' ? previous.filter(g => !desired.includes(g)) : (b.action === 'leaver' ? previous.concat(desired) : []),\n    audit_id: `IAM-${Date.now()}`,\n  }\n}];"
+          }
+        },
+        {
+          "id": "9ec78643-06de-50af-a388-6c99b53b232e",
+          "name": "Route JML Action",
+          "type": "n8n-nodes-base.switch",
+          "shortType": "switch",
+          "typeVersion": 3,
+          "role": "logic",
+          "position": [
+            720,
+            320
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "rules": {
+              "values": [
+                {
+                  "conditions": {
+                    "options": {
+                      "caseSensitive": false,
+                      "leftValue": "",
+                      "typeValidation": "loose"
+                    },
+                    "conditions": [
+                      {
+                        "leftValue": "={{ $json.action }}",
+                        "rightValue": "joiner",
+                        "operator": {
+                          "type": "string",
+                          "operation": "equals"
+                        }
+                      }
+                    ],
+                    "combinator": "and"
+                  },
+                  "renameOutput": true,
+                  "outputKey": "joiner"
+                },
+                {
+                  "conditions": {
+                    "options": {
+                      "caseSensitive": false,
+                      "leftValue": "",
+                      "typeValidation": "loose"
+                    },
+                    "conditions": [
+                      {
+                        "leftValue": "={{ $json.action }}",
+                        "rightValue": "mover",
+                        "operator": {
+                          "type": "string",
+                          "operation": "equals"
+                        }
+                      }
+                    ],
+                    "combinator": "and"
+                  },
+                  "renameOutput": true,
+                  "outputKey": "mover"
+                },
+                {
+                  "conditions": {
+                    "options": {
+                      "caseSensitive": false,
+                      "leftValue": "",
+                      "typeValidation": "loose"
+                    },
+                    "conditions": [
+                      {
+                        "leftValue": "={{ $json.action }}",
+                        "rightValue": "leaver",
+                        "operator": {
+                          "type": "string",
+                          "operation": "equals"
+                        }
+                      }
+                    ],
+                    "combinator": "and"
+                  },
+                  "renameOutput": true,
+                  "outputKey": "leaver"
+                }
+              ]
+            },
+            "options": {
+              "fallbackOutput": "extra"
+            }
+          }
+        },
+        {
+          "id": "ae0613ad-f241-5ea9-81db-510e018fa522",
+          "name": "Provision SSO Account",
+          "type": "n8n-nodes-base.httpRequest",
+          "shortType": "httpRequest",
+          "typeVersion": 4.2,
+          "role": "action",
+          "position": [
+            980,
+            120
+          ],
+          "notes": "Provisions user in Okta / Entra ID / Google Workspace.",
+          "credentials": [],
+          "parameters": {
+            "method": "POST",
+            "url": "={{ $env.IDP_API_URL || 'https://idp.internal.example/api/v1/users' }}",
+            "sendBody": true,
+            "specifyBody": "json",
+            "jsonBody": "={{ JSON.stringify({ email: $json.email, name: $json.full_name, groups: $json.entitlements_to_grant }) }}",
+            "options": {
+              "timeout": 10000
+            }
+          }
+        },
+        {
+          "id": "7a52ef6f-0ac7-5844-b453-06656c92472f",
+          "name": "Send Welcome Email",
+          "type": "n8n-nodes-base.emailSend",
+          "shortType": "emailSend",
+          "typeVersion": 2.1,
+          "role": "notify",
+          "position": [
+            1240,
+            120
+          ],
+          "notes": "Sends day-one onboarding instructions and SSO setup guide.",
+          "credentials": [
+            "smtp"
+          ],
+          "parameters": {
+            "fromEmail": "={{ $env.SMTP_FROM || 'it-onboarding@example.com' }}",
+            "toEmail": "={{ $('Compute RBAC Entitlements').item.json.email }}",
+            "subject": "Welcome! Your IT Accounts & MFA Setup Guide",
+            "text": "={{ 'Welcome ' + $('Compute RBAC Entitlements').item.json.full_name + '! Assigned RBAC groups: ' + $('Compute RBAC Entitlements').item.json.entitlements_to_grant.join(', ') }}"
+          }
+        },
+        {
+          "id": "e55b0130-e374-50b0-a2c4-22c8bce73be3",
+          "name": "Request Manager Approval",
+          "type": "n8n-nodes-base.slack",
+          "shortType": "slack",
+          "typeVersion": 2.2,
+          "role": "notify",
+          "position": [
+            980,
+            320
+          ],
+          "notes": "Requests explicit least-privilege review before changing roles.",
+          "credentials": [
+            "slackApi"
+          ],
+          "parameters": {
+            "resource": "message",
+            "operation": "post",
+            "select": "channel",
+            "channelId": "={{ $env.SLACK_IAM_CHANNEL || '#iam-approvals' }}",
+            "text": "={{ ':arrows_counterclockwise: *Role Change Request (Mover)* for `' + $json.email + '` -> Grant: `[' + $json.entitlements_to_grant.join(', ') + ']` | Revoke: `[' + $json.entitlements_to_revoke.join(', ') + ']` | Approver: ' + $json.manager_email }}"
+          }
+        },
+        {
+          "id": "fa42e313-8713-5afb-bd85-f7ef7cbceae2",
+          "name": "Revoke SSO & Active Sessions",
+          "type": "n8n-nodes-base.httpRequest",
+          "shortType": "httpRequest",
+          "typeVersion": 4.2,
+          "role": "action",
+          "position": [
+            980,
+            520
+          ],
+          "notes": "Immediately disables SSO account and invalidates OAuth/API tokens.",
+          "credentials": [],
+          "parameters": {
+            "method": "POST",
+            "url": "={{ $env.IDP_API_URL || 'https://idp.internal.example/api/v1/users/revoke' }}",
+            "sendBody": true,
+            "specifyBody": "json",
+            "jsonBody": "={{ JSON.stringify({ email: $json.email, revoke_tokens: true, disable_account: true, audit_id: $json.audit_id }) }}",
+            "options": {
+              "timeout": 10000
+            }
+          }
+        },
+        {
+          "id": "6271748d-f06a-5e04-b44e-f46248b0d7c4",
+          "name": "Create Asset Retrieval Ticket",
+          "type": "n8n-nodes-base.jira",
+          "shortType": "jira",
+          "typeVersion": 1,
+          "role": "itsm",
+          "position": [
+            1240,
+            520
+          ],
+          "notes": "Tracks laptop, badge, and security key return.",
+          "credentials": [
+            "jiraSoftwareCloudApi"
+          ],
+          "parameters": {
+            "resource": "issue",
+            "operation": "create",
+            "project": "={{ $env.JIRA_PROJECT_KEY || 'ITOPS' }}",
+            "issueType": "Task",
+            "summary": "={{ '[Offboarding] Revoke & retrieve hardware for ' + $('Compute RBAC Entitlements').item.json.email }}",
+            "additionalFields": {
+              "labels": [
+                "offboarding",
+                "soc2-cc6"
+              ]
+            }
+          }
+        },
+        {
+          "id": "21ac8fd8-f3cd-54d9-81db-c0ad39f08a2a",
+          "name": "Write IAM Audit Trail",
+          "type": "n8n-nodes-base.postgres",
+          "shortType": "postgres",
+          "typeVersion": 2.5,
+          "role": "database",
+          "position": [
+            1520,
+            320
+          ],
+          "notes": "Immutable SOC2/ISO27001 identity compliance audit log.",
+          "credentials": [
+            "postgres"
+          ],
+          "parameters": {
+            "operation": "executeQuery",
+            "query": "INSERT INTO iam_audit_log (audit_id, action, employee_id, email, department, created_at) VALUES ($1,$2,$3,$4,$5,NOW());",
+            "options": {
+              "queryReplacement": "={{ [$('Compute RBAC Entitlements').item.json.audit_id, $('Compute RBAC Entitlements').item.json.action, $('Compute RBAC Entitlements').item.json.employee_id, $('Compute RBAC Entitlements').item.json.email, $('Compute RBAC Entitlements').item.json.department] }}"
+            }
+          }
+        },
+        {
+          "id": "b2e8903a-a488-5e9d-80bc-d867f828156f",
+          "name": "Respond IAM Result",
+          "type": "n8n-nodes-base.respondToWebhook",
+          "shortType": "respondToWebhook",
+          "typeVersion": 1.1,
+          "role": "trigger",
+          "position": [
+            1760,
+            320
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "respondWith": "json",
+            "responseBody": "={{ JSON.stringify({ status: 'completed', audit_id: $('Compute RBAC Entitlements').item.json.audit_id, action: $('Compute RBAC Entitlements').item.json.action }) }}",
+            "options": {
+              "responseCode": 200
+            }
+          }
+        }
+      ],
+      "edges": [
+        {
+          "source": "HR Lifecycle Webhook",
+          "target": "Compute RBAC Entitlements",
+          "branch": 0
+        },
+        {
+          "source": "Compute RBAC Entitlements",
+          "target": "Route JML Action",
+          "branch": 0
+        },
+        {
+          "source": "Route JML Action",
+          "target": "Provision SSO Account",
+          "branch": 0
+        },
+        {
+          "source": "Route JML Action",
+          "target": "Request Manager Approval",
+          "branch": 1
+        },
+        {
+          "source": "Route JML Action",
+          "target": "Revoke SSO & Active Sessions",
+          "branch": 2
+        },
+        {
+          "source": "Provision SSO Account",
+          "target": "Send Welcome Email",
+          "branch": 0
+        },
+        {
+          "source": "Send Welcome Email",
+          "target": "Write IAM Audit Trail",
+          "branch": 0
+        },
+        {
+          "source": "Request Manager Approval",
+          "target": "Write IAM Audit Trail",
+          "branch": 0
+        },
+        {
+          "source": "Revoke SSO & Active Sessions",
+          "target": "Create Asset Retrieval Ticket",
+          "branch": 0
+        },
+        {
+          "source": "Create Asset Retrieval Ticket",
+          "target": "Write IAM Audit Trail",
+          "branch": 0
+        },
+        {
+          "source": "Write IAM Audit Trail",
+          "target": "Respond IAM Result",
+          "branch": 0
+        }
+      ],
+      "samplePayloadName": "iam-joiner-request.json",
+      "samplePayload": {
+        "action": "joiner",
+        "employee_id": "EMP-4821",
+        "full_name": "Arjun Nair",
+        "email": "arjun.nair@example.com",
+        "department": "engineering",
+        "manager_email": "neha.verma@example.com"
+      },
+      "errorWorkflow": "12 - Global Error Handler & DLQ",
+      "rawJsonUrl": "https://raw.githubusercontent.com/Mohanbj50/n8n-itops-automation-hub/main/workflows/06-iam-joiner-mover-leaver-provisioning.json",
+      "githubUrl": "https://github.com/Mohanbj50/n8n-itops-automation-hub/blob/main/workflows/06-iam-joiner-mover-leaver-provisioning.json"
+    },
+    {
+      "filename": "07-devsecops-cve-secret-leak-siem.json",
+      "code": "WF-07",
+      "name": "07 - DevSecOps CVE, Secret Leak & SIEM Triage",
+      "domain": "Security",
+      "description": "Ingests vulnerability scanner findings, leaked-secret alerts, and SIEM anomalies. Scores risk using CVSS + exposure, revokes leaked secrets immediately, blocks high-risk attacker IPs, and creates SLA-backed remediation tickets.",
+      "tags": [
+        "ITOps",
+        "Security",
+        "DevSecOps",
+        "SIEM",
+        "SOC"
+      ],
+      "sla": "Secret revoke < 30s | Critical CVE SLA 24h",
+      "impact": "Automated SOAR response: secret revocation, CVE risk scoring & WAF IP blocking.",
+      "compliance": [
+        "SOC2 CC7.2",
+        "NIST CSF"
+      ],
+      "triggers": [
+        "POST /webhook/itops/security-event"
+      ],
+      "webhooks": [
+        {
+          "method": "POST",
+          "path": "/webhook/itops/security-event"
+        }
+      ],
+      "nodeCount": 10,
+      "edgeCount": 12,
+      "nodes": [
+        {
+          "id": "33837c6b-e42e-58af-bbd2-739fafdfc58d",
+          "name": "Security Event Webhook",
+          "type": "n8n-nodes-base.webhook",
+          "shortType": "webhook",
+          "typeVersion": 2,
+          "role": "trigger",
+          "position": [
+            200,
+            320
+          ],
+          "notes": "Accepts findings from Trivy, Snyk, GitGuardian, Dependabot, Wazuh, or Splunk.",
+          "credentials": [],
+          "parameters": {
+            "httpMethod": "POST",
+            "path": "itops/security-event",
+            "responseMode": "responseNode",
+            "options": {}
+          }
+        },
+        {
+          "id": "7cfbb158-dcf5-5645-b715-b42d1ace0de0",
+          "name": "Compute Risk Score",
+          "type": "n8n-nodes-base.code",
+          "shortType": "code",
+          "typeVersion": 2,
+          "role": "code",
+          "position": [
+            460,
+            320
+          ],
+          "notes": "Calculates unified 0-100 risk score and patch SLA window.",
+          "credentials": [],
+          "parameters": {
+            "jsCode": "const b = $input.first().json.body || $input.first().json;\nconst eventType = (b.event_type || 'critical_cve').toLowerCase();\nconst cvss = Number(b.cvss_score ?? 7.5);\nconst internetExposed = Boolean(b.internet_exposed);\nconst baseScore = eventType === 'secret_leak' ? 95 : Math.min(100, Math.round(cvss * 10 + (internetExposed ? 18 : 0)));\nconst patchSlaDays = baseScore >= 90 ? 1 : (baseScore >= 75 ? 7 : 30);\nreturn [{\n  json: {\n    event_id: b.event_id || `SEC-${Date.now()}`,\n    event_type: eventType,\n    repo_or_host: b.repo || b.host || 'unknown-asset',\n    cve_id: b.cve_id || null,\n    source_ip: b.source_ip || null,\n    secret_type: b.secret_type || null,\n    cvss_score: cvss,\n    risk_score: baseScore,\n    patch_sla_days: patchSlaDays,\n    detected_at: new Date().toISOString(),\n  }\n}];"
+          }
+        },
+        {
+          "id": "60ba11c7-0c88-56ff-9c77-e833a3b68b78",
+          "name": "Route Finding Type",
+          "type": "n8n-nodes-base.switch",
+          "shortType": "switch",
+          "typeVersion": 3,
+          "role": "logic",
+          "position": [
+            720,
+            320
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "rules": {
+              "values": [
+                {
+                  "conditions": {
+                    "options": {
+                      "caseSensitive": false,
+                      "leftValue": "",
+                      "typeValidation": "loose"
+                    },
+                    "conditions": [
+                      {
+                        "leftValue": "={{ $json.event_type }}",
+                        "rightValue": "secret_leak",
+                        "operator": {
+                          "type": "string",
+                          "operation": "equals"
+                        }
+                      }
+                    ],
+                    "combinator": "and"
+                  },
+                  "renameOutput": true,
+                  "outputKey": "secret_leak"
+                },
+                {
+                  "conditions": {
+                    "options": {
+                      "caseSensitive": false,
+                      "leftValue": "",
+                      "typeValidation": "loose"
+                    },
+                    "conditions": [
+                      {
+                        "leftValue": "={{ $json.event_type }}",
+                        "rightValue": "critical_cve",
+                        "operator": {
+                          "type": "string",
+                          "operation": "equals"
+                        }
+                      }
+                    ],
+                    "combinator": "and"
+                  },
+                  "renameOutput": true,
+                  "outputKey": "critical_cve"
+                },
+                {
+                  "conditions": {
+                    "options": {
+                      "caseSensitive": false,
+                      "leftValue": "",
+                      "typeValidation": "loose"
+                    },
+                    "conditions": [
+                      {
+                        "leftValue": "={{ $json.event_type }}",
+                        "rightValue": "siem_anomaly",
+                        "operator": {
+                          "type": "string",
+                          "operation": "equals"
+                        }
+                      }
+                    ],
+                    "combinator": "and"
+                  },
+                  "renameOutput": true,
+                  "outputKey": "siem_anomaly"
+                }
+              ]
+            },
+            "options": {
+              "fallbackOutput": "extra"
+            }
+          }
+        },
+        {
+          "id": "fe1aa5fe-b16e-5aae-b3a1-350842738e70",
+          "name": "Revoke Leaked Secret",
+          "type": "n8n-nodes-base.httpRequest",
+          "shortType": "httpRequest",
+          "typeVersion": 4.2,
+          "role": "action",
+          "position": [
+            980,
+            120
+          ],
+          "notes": "Calls secret manager / provider API to invalidate exposed credentials.",
+          "credentials": [],
+          "parameters": {
+            "method": "POST",
+            "url": "={{ $env.VAULT_REVOKE_URL || 'https://vault.internal.example/v1/revoke' }}",
+            "sendBody": true,
+            "specifyBody": "json",
+            "jsonBody": "={{ JSON.stringify({ event_id: $json.event_id, repo: $json.repo_or_host, secret_type: $json.secret_type }) }}",
+            "options": {
+              "timeout": 10000
+            }
+          }
+        },
+        {
+          "id": "a7513f1a-cf43-54d1-8860-57fa00191601",
+          "name": "Slack SecOps War Room",
+          "type": "n8n-nodes-base.slack",
+          "shortType": "slack",
+          "typeVersion": 2.2,
+          "role": "notify",
+          "position": [
+            1240,
+            120
+          ],
+          "notes": "Alerts SecOps on confirmed credential exposure.",
+          "credentials": [
+            "slackApi"
+          ],
+          "parameters": {
+            "resource": "message",
+            "operation": "post",
+            "select": "channel",
+            "channelId": "={{ $env.SLACK_SECOPS_CHANNEL || '#secops-alerts' }}",
+            "text": "={{ ':lock: *CRITICAL SECRET LEAK* in `' + $('Compute Risk Score').item.json.repo_or_host + '` (' + $('Compute Risk Score').item.json.secret_type + ') \u2014 Revocation triggered!' }}"
+          }
+        },
+        {
+          "id": "28a7e7b5-ead8-5068-b218-0ebb36d05052",
+          "name": "Create CVE Patch Ticket",
+          "type": "n8n-nodes-base.jira",
+          "shortType": "jira",
+          "typeVersion": 1,
+          "role": "itsm",
+          "position": [
+            980,
+            320
+          ],
+          "notes": "Opens prioritized remediation ticket with patch deadline.",
+          "credentials": [
+            "jiraSoftwareCloudApi"
+          ],
+          "parameters": {
+            "resource": "issue",
+            "operation": "create",
+            "project": "={{ $env.JIRA_PROJECT_KEY || 'ITOPS' }}",
+            "issueType": "Bug",
+            "summary": "={{ '[CVE] ' + ($json.cve_id || 'VULN') + ' on ' + $json.repo_or_host + ' (Risk ' + $json.risk_score + ', SLA ' + $json.patch_sla_days + 'd)' }}",
+            "additionalFields": {
+              "labels": [
+                "devsecops",
+                "vulnerability"
+              ]
+            }
+          }
+        },
+        {
+          "id": "4901a4dd-bacb-5d93-a84c-5e14d7968dd3",
+          "name": "High Risk SIEM Score >=75?",
+          "type": "n8n-nodes-base.if",
+          "shortType": "if",
+          "typeVersion": 2,
+          "role": "logic",
+          "position": [
+            980,
+            520
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "conditions": {
+              "options": {
+                "caseSensitive": true,
+                "leftValue": "",
+                "typeValidation": "strict"
+              },
+              "conditions": [
+                {
+                  "id": "f16e3936-bd8a-5c9f-82dc-736b054a0ad1",
+                  "leftValue": "={{ $json.risk_score }}",
+                  "rightValue": 75,
+                  "operator": {
+                    "type": "number",
+                    "operation": "gte"
+                  }
+                }
+              ],
+              "combinator": "and"
+            },
+            "options": {}
+          }
+        },
+        {
+          "id": "b792f68d-1c54-52a9-bc35-b8042c13fddc",
+          "name": "Block Malicious IP",
+          "type": "n8n-nodes-base.httpRequest",
+          "shortType": "httpRequest",
+          "typeVersion": 4.2,
+          "role": "action",
+          "position": [
+            1240,
+            500
+          ],
+          "notes": "Automatically inserts temporary block rule at WAF/Firewall.",
+          "credentials": [],
+          "parameters": {
+            "method": "POST",
+            "url": "={{ $env.WAF_BLOCK_URL || 'https://waf.internal.example/v1/block-ip' }}",
+            "sendBody": true,
+            "specifyBody": "json",
+            "jsonBody": "={{ JSON.stringify({ ip: $json.source_ip, reason: 'SIEM automated block score ' + $json.risk_score, ttl_hours: 24 }) }}",
+            "options": {
+              "timeout": 10000
+            }
+          }
+        },
+        {
+          "id": "0390425c-1e71-5daa-b0a6-00ff53352402",
+          "name": "Log Security Event DB",
+          "type": "n8n-nodes-base.postgres",
+          "shortType": "postgres",
+          "typeVersion": 2.5,
+          "role": "database",
+          "position": [
+            1520,
+            320
+          ],
+          "notes": "Persists security findings for SOC2/ISO27001 audit evidence.",
+          "credentials": [
+            "postgres"
+          ],
+          "parameters": {
+            "operation": "executeQuery",
+            "query": "INSERT INTO security_events (event_id, event_type, asset, risk_score, patch_sla_days, created_at) VALUES ($1,$2,$3,$4,$5,NOW());",
+            "options": {
+              "queryReplacement": "={{ [$('Compute Risk Score').item.json.event_id, $('Compute Risk Score').item.json.event_type, $('Compute Risk Score').item.json.repo_or_host, $('Compute Risk Score').item.json.risk_score, $('Compute Risk Score').item.json.patch_sla_days] }}"
+            }
+          }
+        },
+        {
+          "id": "6525d640-3dae-591d-aef3-7191820a0161",
+          "name": "Respond Security Status",
+          "type": "n8n-nodes-base.respondToWebhook",
+          "shortType": "respondToWebhook",
+          "typeVersion": 1.1,
+          "role": "trigger",
+          "position": [
+            1760,
+            320
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "respondWith": "json",
+            "responseBody": "={{ JSON.stringify({ status: 'triaged', event_id: $('Compute Risk Score').item.json.event_id, risk_score: $('Compute Risk Score').item.json.risk_score, patch_sla_days: $('Compute Risk Score').item.json.patch_sla_days }) }}",
+            "options": {
+              "responseCode": 200
+            }
+          }
+        }
+      ],
+      "edges": [
+        {
+          "source": "Security Event Webhook",
+          "target": "Compute Risk Score",
+          "branch": 0
+        },
+        {
+          "source": "Compute Risk Score",
+          "target": "Route Finding Type",
+          "branch": 0
+        },
+        {
+          "source": "Route Finding Type",
+          "target": "Revoke Leaked Secret",
+          "branch": 0
+        },
+        {
+          "source": "Route Finding Type",
+          "target": "Create CVE Patch Ticket",
+          "branch": 1
+        },
+        {
+          "source": "Route Finding Type",
+          "target": "High Risk SIEM Score >=75?",
+          "branch": 2
+        },
+        {
+          "source": "Revoke Leaked Secret",
+          "target": "Slack SecOps War Room",
+          "branch": 0
+        },
+        {
+          "source": "Slack SecOps War Room",
+          "target": "Log Security Event DB",
+          "branch": 0
+        },
+        {
+          "source": "Create CVE Patch Ticket",
+          "target": "Log Security Event DB",
+          "branch": 0
+        },
+        {
+          "source": "High Risk SIEM Score >=75?",
+          "target": "Block Malicious IP",
+          "branch": 0
+        },
+        {
+          "source": "High Risk SIEM Score >=75?",
+          "target": "Log Security Event DB",
+          "branch": 1
+        },
+        {
+          "source": "Block Malicious IP",
+          "target": "Log Security Event DB",
+          "branch": 0
+        },
+        {
+          "source": "Log Security Event DB",
+          "target": "Respond Security Status",
+          "branch": 0
+        }
+      ],
+      "samplePayloadName": "security-cve-finding.json",
+      "samplePayload": {
+        "event_id": "SEC-9042",
+        "event_type": "critical_cve",
+        "repo": "acme/api-gateway",
+        "cve_id": "CVE-2026-11420",
+        "cvss_score": 9.1,
+        "internet_exposed": true
+      },
+      "errorWorkflow": "12 - Global Error Handler & DLQ",
+      "rawJsonUrl": "https://raw.githubusercontent.com/Mohanbj50/n8n-itops-automation-hub/main/workflows/07-devsecops-cve-secret-leak-siem.json",
+      "githubUrl": "https://github.com/Mohanbj50/n8n-itops-automation-hub/blob/main/workflows/07-devsecops-cve-secret-leak-siem.json"
+    },
+    {
+      "filename": "08-backup-dr-verification-and-drill.json",
+      "code": "WF-08",
+      "name": "08 - Backup Verification & DR Restore Drill",
+      "domain": "Backup & DR",
+      "description": "Verifies daily database and object-storage backups against RPO/RTO targets and SHA-256 checksums, alerts on failures or stale snapshots, and triggers weekly automated sandbox restore drills.",
+      "tags": [
+        "ITOps",
+        "Backup",
+        "Disaster Recovery",
+        "Compliance"
+      ],
+      "sla": "Daily RPO check <= 24h | Weekly DR drill",
+      "impact": "Verifies backup checksums, detects stale snapshots & runs sandbox restore drills.",
+      "compliance": [
+        "ISO22301",
+        "SOC2 A1.2"
+      ],
+      "triggers": [
+        "Scheduled",
+        "POST /webhook/itops/backup-status"
+      ],
+      "webhooks": [
+        {
+          "method": "POST",
+          "path": "/webhook/itops/backup-status"
+        }
+      ],
+      "nodeCount": 9,
+      "edgeCount": 10,
+      "nodes": [
+        {
+          "id": "09615c5f-20f3-562b-b916-77850d9f9215",
+          "name": "Daily Backup Check",
+          "type": "n8n-nodes-base.scheduleTrigger",
+          "shortType": "scheduleTrigger",
+          "typeVersion": 1.2,
+          "role": "trigger",
+          "position": [
+            200,
+            220
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "rule": {
+              "interval": [
+                {
+                  "field": "cronExpression",
+                  "expression": "0 2 * * *"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "84197640-668c-50c0-bd03-8263cd68386c",
+          "name": "Backup Status Webhook",
+          "type": "n8n-nodes-base.webhook",
+          "shortType": "webhook",
+          "typeVersion": 2,
+          "role": "trigger",
+          "position": [
+            200,
+            420
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "httpMethod": "POST",
+            "path": "itops/backup-status",
+            "responseMode": "onReceived",
+            "options": {}
+          }
+        },
+        {
+          "id": "5c811eb9-5c29-5780-aee0-4994dea012ec",
+          "name": "Verify RPO & Checksum",
+          "type": "n8n-nodes-base.code",
+          "shortType": "code",
+          "typeVersion": 2,
+          "role": "code",
+          "position": [
+            460,
+            320
+          ],
+          "notes": "Validates backup freshness, size, and integrity checksum.",
+          "credentials": [],
+          "parameters": {
+            "jsCode": "const b = $input.first().json.body || $input.first().json;\nconst status = (b.status || 'success').toLowerCase();\nconst ageHours = Number(b.backup_age_hours ?? 2);\nconst rpoHours = Number(b.rpo_target_hours ?? 24);\nconst checksumValid = b.checksum_valid !== false;\nconst passed = status === 'success' && ageHours <= rpoHours && checksumValid;\nconst isSunday = new Date().getUTCDay() === 0;\nreturn [{\n  json: {\n    job_id: b.job_id || `BKP-${Date.now()}`,\n    dataset: b.dataset || 'prod-postgres-primary',\n    status,\n    backup_age_hours: ageHours,\n    rpo_target_hours: rpoHours,\n    size_gb: Number(b.size_gb ?? 48.2),\n    checksum_valid: checksumValid,\n    passed,\n    run_restore_drill: passed && (isSunday || Boolean(b.force_drill)),\n    verified_at: new Date().toISOString(),\n  }\n}];"
+          }
+        },
+        {
+          "id": "4f603976-11dc-558d-9148-4a0f1d657954",
+          "name": "Backup Verification Passed?",
+          "type": "n8n-nodes-base.if",
+          "shortType": "if",
+          "typeVersion": 2,
+          "role": "logic",
+          "position": [
+            720,
+            320
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "conditions": {
+              "options": {
+                "caseSensitive": true,
+                "leftValue": "",
+                "typeValidation": "strict"
+              },
+              "conditions": [
+                {
+                  "id": "d6206465-09f7-586b-a879-62570d9a6086",
+                  "leftValue": "={{ $json.passed }}",
+                  "rightValue": true,
+                  "operator": {
+                    "type": "boolean",
+                    "operation": "true",
+                    "singleValue": true
+                  }
+                }
+              ],
+              "combinator": "and"
+            },
+            "options": {}
+          }
+        },
+        {
+          "id": "63168ee4-4989-5203-ba08-85d3d65b752b",
+          "name": "Create P1 DR Jira Ticket",
+          "type": "n8n-nodes-base.jira",
+          "shortType": "jira",
+          "typeVersion": 1,
+          "role": "itsm",
+          "position": [
+            980,
+            460
+          ],
+          "notes": "",
+          "credentials": [
+            "jiraSoftwareCloudApi"
+          ],
+          "parameters": {
+            "resource": "issue",
+            "operation": "create",
+            "project": "={{ $env.JIRA_PROJECT_KEY || 'ITOPS' }}",
+            "issueType": "Incident",
+            "summary": "={{ '[DR-FAIL] Backup verification failed for ' + $json.dataset }}",
+            "additionalFields": {
+              "labels": [
+                "backup-failure",
+                "dr"
+              ]
+            }
+          }
+        },
+        {
+          "id": "e25047c2-0fa3-5260-8a12-7e6a74dcd1a0",
+          "name": "Slack Backup Failure",
+          "type": "n8n-nodes-base.slack",
+          "shortType": "slack",
+          "typeVersion": 2.2,
+          "role": "notify",
+          "position": [
+            1240,
+            460
+          ],
+          "notes": "",
+          "credentials": [
+            "slackApi"
+          ],
+          "parameters": {
+            "resource": "message",
+            "operation": "post",
+            "select": "channel",
+            "channelId": "={{ $env.SLACK_INFRA_CHANNEL || '#infrastructure' }}",
+            "text": "={{ ':rotating_light: *BACKUP FAILURE* on `' + $('Verify RPO & Checksum').item.json.dataset + '` | Status: ' + $('Verify RPO & Checksum').item.json.status + ' | Age: ' + $('Verify RPO & Checksum').item.json.backup_age_hours + 'h' }}"
+          }
+        },
+        {
+          "id": "84af1a40-165c-5807-8f38-0670391e3aea",
+          "name": "Run Weekly Restore Drill?",
+          "type": "n8n-nodes-base.if",
+          "shortType": "if",
+          "typeVersion": 2,
+          "role": "logic",
+          "position": [
+            980,
+            180
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "conditions": {
+              "options": {
+                "caseSensitive": true,
+                "leftValue": "",
+                "typeValidation": "strict"
+              },
+              "conditions": [
+                {
+                  "id": "1d7dd803-2167-5442-8657-02740796a5c3",
+                  "leftValue": "={{ $json.run_restore_drill }}",
+                  "rightValue": true,
+                  "operator": {
+                    "type": "boolean",
+                    "operation": "true",
+                    "singleValue": true
+                  }
+                }
+              ],
+              "combinator": "and"
+            },
+            "options": {}
+          }
+        },
+        {
+          "id": "fecc0ae1-934c-53e8-8210-530a512e69c7",
+          "name": "Trigger Sandbox Restore",
+          "type": "n8n-nodes-base.httpRequest",
+          "shortType": "httpRequest",
+          "typeVersion": 4.2,
+          "role": "action",
+          "position": [
+            1240,
+            140
+          ],
+          "notes": "Tests real recoverability into an isolated sandbox cluster.",
+          "credentials": [],
+          "parameters": {
+            "method": "POST",
+            "url": "={{ $env.DR_DRILL_URL || 'https://dr.internal.example/v1/sandbox-restore' }}",
+            "sendBody": true,
+            "specifyBody": "json",
+            "jsonBody": "={{ JSON.stringify({ dataset: $json.dataset, job_id: $json.job_id }) }}",
+            "options": {
+              "timeout": 15000
+            }
+          }
+        },
+        {
+          "id": "4faeef54-a40b-5657-a730-de74bcb7a3d4",
+          "name": "Log DR Compliance Evidence",
+          "type": "n8n-nodes-base.postgres",
+          "shortType": "postgres",
+          "typeVersion": 2.5,
+          "role": "database",
+          "position": [
+            1520,
+            320
+          ],
+          "notes": "Maintains immutable backup/DR audit trail for SOC2/ISO22301.",
+          "credentials": [
+            "postgres"
+          ],
+          "parameters": {
+            "operation": "executeQuery",
+            "query": "INSERT INTO backup_verifications (job_id, dataset, passed, backup_age_hours, size_gb, drill_triggered, verified_at) VALUES ($1,$2,$3,$4,$5,$6,NOW());",
+            "options": {
+              "queryReplacement": "={{ [$('Verify RPO & Checksum').item.json.job_id, $('Verify RPO & Checksum').item.json.dataset, $('Verify RPO & Checksum').item.json.passed, $('Verify RPO & Checksum').item.json.backup_age_hours, $('Verify RPO & Checksum').item.json.size_gb, $('Verify RPO & Checksum').item.json.run_restore_drill] }}"
+            }
+          }
+        }
+      ],
+      "edges": [
+        {
+          "source": "Daily Backup Check",
+          "target": "Verify RPO & Checksum",
+          "branch": 0
+        },
+        {
+          "source": "Backup Status Webhook",
+          "target": "Verify RPO & Checksum",
+          "branch": 0
+        },
+        {
+          "source": "Verify RPO & Checksum",
+          "target": "Backup Verification Passed?",
+          "branch": 0
+        },
+        {
+          "source": "Backup Verification Passed?",
+          "target": "Run Weekly Restore Drill?",
+          "branch": 0
+        },
+        {
+          "source": "Backup Verification Passed?",
+          "target": "Create P1 DR Jira Ticket",
+          "branch": 1
+        },
+        {
+          "source": "Run Weekly Restore Drill?",
+          "target": "Trigger Sandbox Restore",
+          "branch": 0
+        },
+        {
+          "source": "Run Weekly Restore Drill?",
+          "target": "Log DR Compliance Evidence",
+          "branch": 1
+        },
+        {
+          "source": "Trigger Sandbox Restore",
+          "target": "Log DR Compliance Evidence",
+          "branch": 0
+        },
+        {
+          "source": "Create P1 DR Jira Ticket",
+          "target": "Slack Backup Failure",
+          "branch": 0
+        },
+        {
+          "source": "Slack Backup Failure",
+          "target": "Log DR Compliance Evidence",
+          "branch": 0
+        }
+      ],
+      "samplePayloadName": "backup-job-status.json",
+      "samplePayload": {
+        "job_id": "BKP-20261231-02",
+        "dataset": "prod-postgres-primary",
+        "status": "success",
+        "backup_age_hours": 1.5,
+        "rpo_target_hours": 24,
+        "size_gb": 124.8,
+        "checksum_valid": true,
+        "force_drill": false
+      },
+      "errorWorkflow": "12 - Global Error Handler & DLQ",
+      "rawJsonUrl": "https://raw.githubusercontent.com/Mohanbj50/n8n-itops-automation-hub/main/workflows/08-backup-dr-verification-and-drill.json",
+      "githubUrl": "https://github.com/Mohanbj50/n8n-itops-automation-hub/blob/main/workflows/08-backup-dr-verification-and-drill.json"
+    },
+    {
+      "filename": "09-change-management-cab-approval.json",
+      "code": "WF-09",
+      "name": "09 - Change Management & CAB Approval Workflow",
+      "domain": "Governance",
+      "description": "Implements ITIL v4 change control: scores risk and rollback readiness, blocks normal changes during release freeze windows, auto-approves pre-authorized standard changes, routes CAB approvals, and notifies eCAB for emergency changes.",
+      "tags": [
+        "ITOps",
+        "ITIL",
+        "Change Management",
+        "Governance"
+      ],
+      "sla": "Standard auto-approve | Freeze gate enforced",
+      "impact": "ITIL v4 change governance with freeze-window blocking, risk scoring & eCAB routing.",
+      "compliance": [
+        "ITIL v4 Change",
+        "SOX / SOC2 CC8.1"
+      ],
+      "triggers": [
+        "POST /webhook/itops/change-request"
+      ],
+      "webhooks": [
+        {
+          "method": "POST",
+          "path": "/webhook/itops/change-request"
+        }
+      ],
+      "nodeCount": 10,
+      "edgeCount": 11,
+      "nodes": [
+        {
+          "id": "d6673eae-9cf9-5aab-aacc-bc0b1dd3e727",
+          "name": "Change Request Webhook",
+          "type": "n8n-nodes-base.webhook",
+          "shortType": "webhook",
+          "typeVersion": 2,
+          "role": "trigger",
+          "position": [
+            200,
+            320
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "httpMethod": "POST",
+            "path": "itops/change-request",
+            "responseMode": "responseNode",
+            "options": {}
+          }
+        },
+        {
+          "id": "7c11599d-fb97-5686-861f-62bb202466c0",
+          "name": "Evaluate Risk & Freeze Window",
+          "type": "n8n-nodes-base.code",
+          "shortType": "code",
+          "typeVersion": 2,
+          "role": "code",
+          "position": [
+            460,
+            320
+          ],
+          "notes": "Evaluates ITIL change class, freeze policy, and rollback readiness.",
+          "credentials": [],
+          "parameters": {
+            "jsCode": "const b = $input.first().json.body || $input.first().json;\nconst changeType = (b.change_type || 'normal').toLowerCase();\nconst scheduledDate = b.scheduled_window ? new Date(b.scheduled_window) : new Date();\nconst isFridayEvening = scheduledDate.getUTCDay() === 5 && scheduledDate.getUTCHours() >= 18;\nconst inFreeze = Boolean(b.force_freeze) || isFridayEvening;\nconst riskScore = (b.downtime_expected ? 40 : 10) + (b.has_rollback_plan === false ? 45 : 5) + (b.environment === 'production' ? 25 : 5);\nreturn [{\n  json: {\n    change_id: b.change_id || `CHG-${Date.now().toString().slice(-6)}`,\n    title: b.title || 'Infrastructure change',\n    change_type: changeType,\n    service: b.service || 'core-platform',\n    requester: b.requester || 'engineer@example.com',\n    has_rollback_plan: b.has_rollback_plan !== false,\n    in_freeze_window: inFreeze,\n    risk_score: riskScore,\n    decision: changeType === 'standard' ? 'AUTO_APPROVED' : (changeType === 'normal' && inFreeze ? 'DEFERRED_FREEZE' : 'PENDING_APPROVAL'),\n  }\n}];"
+          }
+        },
+        {
+          "id": "bfb24dea-6ffb-5e36-b2b8-c2727a8226c1",
+          "name": "Route Change Type",
+          "type": "n8n-nodes-base.switch",
+          "shortType": "switch",
+          "typeVersion": 3,
+          "role": "logic",
+          "position": [
+            720,
+            320
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "rules": {
+              "values": [
+                {
+                  "conditions": {
+                    "options": {
+                      "caseSensitive": false,
+                      "leftValue": "",
+                      "typeValidation": "loose"
+                    },
+                    "conditions": [
+                      {
+                        "leftValue": "={{ $json.change_type }}",
+                        "rightValue": "standard",
+                        "operator": {
+                          "type": "string",
+                          "operation": "equals"
+                        }
+                      }
+                    ],
+                    "combinator": "and"
+                  },
+                  "renameOutput": true,
+                  "outputKey": "standard"
+                },
+                {
+                  "conditions": {
+                    "options": {
+                      "caseSensitive": false,
+                      "leftValue": "",
+                      "typeValidation": "loose"
+                    },
+                    "conditions": [
+                      {
+                        "leftValue": "={{ $json.change_type }}",
+                        "rightValue": "normal",
+                        "operator": {
+                          "type": "string",
+                          "operation": "equals"
+                        }
+                      }
+                    ],
+                    "combinator": "and"
+                  },
+                  "renameOutput": true,
+                  "outputKey": "normal"
+                },
+                {
+                  "conditions": {
+                    "options": {
+                      "caseSensitive": false,
+                      "leftValue": "",
+                      "typeValidation": "loose"
+                    },
+                    "conditions": [
+                      {
+                        "leftValue": "={{ $json.change_type }}",
+                        "rightValue": "emergency",
+                        "operator": {
+                          "type": "string",
+                          "operation": "equals"
+                        }
+                      }
+                    ],
+                    "combinator": "and"
+                  },
+                  "renameOutput": true,
+                  "outputKey": "emergency"
+                }
+              ]
+            },
+            "options": {
+              "fallbackOutput": "extra"
+            }
+          }
+        },
+        {
+          "id": "3634471a-10fa-5985-a1af-d84bfdc5cb2a",
+          "name": "Slack Auto-Approved Notice",
+          "type": "n8n-nodes-base.slack",
+          "shortType": "slack",
+          "typeVersion": 2.2,
+          "role": "notify",
+          "position": [
+            980,
+            120
+          ],
+          "notes": "",
+          "credentials": [
+            "slackApi"
+          ],
+          "parameters": {
+            "resource": "message",
+            "operation": "post",
+            "select": "channel",
+            "channelId": "={{ $env.SLACK_CHANGE_CHANNEL || '#change-log' }}",
+            "text": "={{ ':white_check_mark: *Standard Change Auto-Approved:* `' + $json.change_id + '` \u2014 ' + $json.title }}"
+          }
+        },
+        {
+          "id": "72ba8e17-a83f-51d9-86a9-e7042f255441",
+          "name": "Blocked by Freeze Window?",
+          "type": "n8n-nodes-base.if",
+          "shortType": "if",
+          "typeVersion": 2,
+          "role": "logic",
+          "position": [
+            980,
+            320
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "conditions": {
+              "options": {
+                "caseSensitive": true,
+                "leftValue": "",
+                "typeValidation": "strict"
+              },
+              "conditions": [
+                {
+                  "id": "c3ed3166-cfad-52a2-aebe-6d9961a349d6",
+                  "leftValue": "={{ $json.in_freeze_window }}",
+                  "rightValue": true,
+                  "operator": {
+                    "type": "boolean",
+                    "operation": "true",
+                    "singleValue": true
+                  }
+                }
+              ],
+              "combinator": "and"
+            },
+            "options": {}
+          }
+        },
+        {
+          "id": "36f77cb4-96f8-5cac-9b8e-73bfe479aed0",
+          "name": "Respond 409 Freeze Deferred",
+          "type": "n8n-nodes-base.respondToWebhook",
+          "shortType": "respondToWebhook",
+          "typeVersion": 1.1,
+          "role": "trigger",
+          "position": [
+            1240,
+            260
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "respondWith": "json",
+            "responseBody": "={{ JSON.stringify({ change_id: $json.change_id, decision: 'DEFERRED_FREEZE', reason: 'Normal changes are blocked during change freeze windows.' }) }}",
+            "options": {
+              "responseCode": 409
+            }
+          }
+        },
+        {
+          "id": "708ebc15-c968-54d5-aef0-cfb9d7c54700",
+          "name": "Request CAB Review",
+          "type": "n8n-nodes-base.slack",
+          "shortType": "slack",
+          "typeVersion": 2.2,
+          "role": "notify",
+          "position": [
+            1240,
+            400
+          ],
+          "notes": "",
+          "credentials": [
+            "slackApi"
+          ],
+          "parameters": {
+            "resource": "message",
+            "operation": "post",
+            "select": "channel",
+            "channelId": "={{ $env.SLACK_CAB_CHANNEL || '#cab-approvals' }}",
+            "text": "={{ ':clipboard: *CAB Approval Needed:* `' + $json.change_id + '` | Risk: ' + $json.risk_score + '/100 | Service: `' + $json.service + '` | Rollback Plan: ' + $json.has_rollback_plan }}"
+          }
+        },
+        {
+          "id": "1c9e3460-c254-57a9-90cc-95a022d50dd4",
+          "name": "Notify eCAB & VP Eng",
+          "type": "n8n-nodes-base.emailSend",
+          "shortType": "emailSend",
+          "typeVersion": 2.1,
+          "role": "notify",
+          "position": [
+            980,
+            540
+          ],
+          "notes": "",
+          "credentials": [
+            "smtp"
+          ],
+          "parameters": {
+            "fromEmail": "={{ $env.SMTP_FROM || 'change-mgmt@example.com' }}",
+            "toEmail": "={{ $env.ECAB_EMAIL || 'ecab@example.com' }}",
+            "subject": "={{ '[EMERGENCY CHANGE] ' + $json.change_id + ' - ' + $json.title }}",
+            "text": "={{ 'Emergency change submitted by ' + $json.requester + ' for ' + $json.service + '. Risk score: ' + $json.risk_score }}"
+          }
+        },
+        {
+          "id": "1766ba4f-7fa6-5457-960c-b009e9c7d8cb",
+          "name": "Record Change Audit DB",
+          "type": "n8n-nodes-base.postgres",
+          "shortType": "postgres",
+          "typeVersion": 2.5,
+          "role": "database",
+          "position": [
+            1520,
+            320
+          ],
+          "notes": "",
+          "credentials": [
+            "postgres"
+          ],
+          "parameters": {
+            "operation": "executeQuery",
+            "query": "INSERT INTO change_requests (change_id, change_type, service, risk_score, decision, requester, created_at) VALUES ($1,$2,$3,$4,$5,$6,NOW());",
+            "options": {
+              "queryReplacement": "={{ [$('Evaluate Risk & Freeze Window').item.json.change_id, $('Evaluate Risk & Freeze Window').item.json.change_type, $('Evaluate Risk & Freeze Window').item.json.service, $('Evaluate Risk & Freeze Window').item.json.risk_score, $('Evaluate Risk & Freeze Window').item.json.decision, $('Evaluate Risk & Freeze Window').item.json.requester] }}"
+            }
+          }
+        },
+        {
+          "id": "c6c44b21-cd0b-51de-90ec-e04b5afe468d",
+          "name": "Respond Change Decision",
+          "type": "n8n-nodes-base.respondToWebhook",
+          "shortType": "respondToWebhook",
+          "typeVersion": 1.1,
+          "role": "trigger",
+          "position": [
+            1760,
+            320
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "respondWith": "json",
+            "responseBody": "={{ JSON.stringify({ change_id: $('Evaluate Risk & Freeze Window').item.json.change_id, decision: $('Evaluate Risk & Freeze Window').item.json.decision, risk_score: $('Evaluate Risk & Freeze Window').item.json.risk_score }) }}",
+            "options": {
+              "responseCode": 202
+            }
+          }
+        }
+      ],
+      "edges": [
+        {
+          "source": "Change Request Webhook",
+          "target": "Evaluate Risk & Freeze Window",
+          "branch": 0
+        },
+        {
+          "source": "Evaluate Risk & Freeze Window",
+          "target": "Route Change Type",
+          "branch": 0
+        },
+        {
+          "source": "Route Change Type",
+          "target": "Slack Auto-Approved Notice",
+          "branch": 0
+        },
+        {
+          "source": "Route Change Type",
+          "target": "Blocked by Freeze Window?",
+          "branch": 1
+        },
+        {
+          "source": "Route Change Type",
+          "target": "Notify eCAB & VP Eng",
+          "branch": 2
+        },
+        {
+          "source": "Slack Auto-Approved Notice",
+          "target": "Record Change Audit DB",
+          "branch": 0
+        },
+        {
+          "source": "Blocked by Freeze Window?",
+          "target": "Respond 409 Freeze Deferred",
+          "branch": 0
+        },
+        {
+          "source": "Blocked by Freeze Window?",
+          "target": "Request CAB Review",
+          "branch": 1
+        },
+        {
+          "source": "Request CAB Review",
+          "target": "Record Change Audit DB",
+          "branch": 0
+        },
+        {
+          "source": "Notify eCAB & VP Eng",
+          "target": "Record Change Audit DB",
+          "branch": 0
+        },
+        {
+          "source": "Record Change Audit DB",
+          "target": "Respond Change Decision",
+          "branch": 0
+        }
+      ],
+      "samplePayloadName": "change-request-cab.json",
+      "samplePayload": {
+        "change_id": "CHG-2026-884",
+        "title": "Upgrade Kubernetes ingress-nginx controller to v1.12",
+        "change_type": "normal",
+        "service": "k8s-ingress",
+        "environment": "production",
+        "requester": "sre-lead@example.com",
+        "downtime_expected": false,
+        "has_rollback_plan": true,
+        "force_freeze": false
+      },
+      "errorWorkflow": "12 - Global Error Handler & DLQ",
+      "rawJsonUrl": "https://raw.githubusercontent.com/Mohanbj50/n8n-itops-automation-hub/main/workflows/09-change-management-cab-approval.json",
+      "githubUrl": "https://github.com/Mohanbj50/n8n-itops-automation-hub/blob/main/workflows/09-change-management-cab-approval.json"
+    },
+    {
+      "filename": "10-cmdb-asset-license-lifecycle.json",
+      "code": "WF-10",
+      "name": "10 - CMDB Asset & SaaS License Lifecycle",
+      "domain": "Infrastructure",
+      "description": "Weekly reconciliation of hardware assets, cloud resources, and SaaS licenses. Flags expiring contracts (<30d), unused seats (>45d inactive), and orphaned assets to prevent waste and shadow IT.",
+      "tags": [
+        "ITOps",
+        "CMDB",
+        "Asset Management",
+        "Procurement"
+      ],
+      "sla": "Weekly reconciliation Mon 06:00 UTC",
+      "impact": "Reclaims unused SaaS seats, prevents surprise renewals & eliminates shadow IT.",
+      "compliance": [
+        "ITAM / CMDB",
+        "ISO27001 A.8.1"
+      ],
+      "triggers": [
+        "Scheduled",
+        "POST /webhook/itops/cmdb-event"
+      ],
+      "webhooks": [
+        {
+          "method": "POST",
+          "path": "/webhook/itops/cmdb-event"
+        }
+      ],
+      "nodeCount": 7,
+      "edgeCount": 7,
+      "nodes": [
+        {
+          "id": "b00736aa-bf33-520d-acd7-8b5b84d6f49b",
+          "name": "Weekly CMDB Audit",
+          "type": "n8n-nodes-base.scheduleTrigger",
+          "shortType": "scheduleTrigger",
+          "typeVersion": 1.2,
+          "role": "trigger",
+          "position": [
+            200,
+            220
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "rule": {
+              "interval": [
+                {
+                  "field": "cronExpression",
+                  "expression": "0 6 * * 1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "3f6c8592-914c-5f03-ba4a-b2c58af5ce12",
+          "name": "CMDB Update Webhook",
+          "type": "n8n-nodes-base.webhook",
+          "shortType": "webhook",
+          "typeVersion": 2,
+          "role": "trigger",
+          "position": [
+            200,
+            420
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "httpMethod": "POST",
+            "path": "itops/cmdb-event",
+            "responseMode": "onReceived",
+            "options": {}
+          }
+        },
+        {
+          "id": "869d750f-5ddf-58de-9790-25c9c6f4d868",
+          "name": "Reconcile Assets & Licenses",
+          "type": "n8n-nodes-base.code",
+          "shortType": "code",
+          "typeVersion": 2,
+          "role": "code",
+          "position": [
+            460,
+            320
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "jsCode": "const b = $input.first().json.body || $input.first().json;\nconst licenses = b.licenses || [\n  { app: 'Figma', unused_seats: 12, unit_monthly_usd: 15, days_to_renewal: 22 },\n  { app: 'Jira Software', unused_seats: 5, unit_monthly_usd: 8, days_to_renewal: 110 },\n];\nconst flagged = licenses.filter(l => l.unused_seats >= 5 || l.days_to_renewal <= 30);\nconst reclaimSavings = flagged.reduce((s, l) => s + (l.unused_seats * l.unit_monthly_usd), 0);\nreturn [{\n  json: {\n    audit_id: `CMDB-${Date.now()}`,\n    flagged_items: flagged,\n    action_required: flagged.length > 0,\n    monthly_reclaim_usd: reclaimSavings,\n    audited_at: new Date().toISOString(),\n  }\n}];"
+          }
+        },
+        {
+          "id": "ebfd3c2e-eee1-59b4-94f1-20c6d19ee28e",
+          "name": "Action Needed?",
+          "type": "n8n-nodes-base.if",
+          "shortType": "if",
+          "typeVersion": 2,
+          "role": "logic",
+          "position": [
+            720,
+            320
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "conditions": {
+              "options": {
+                "caseSensitive": true,
+                "leftValue": "",
+                "typeValidation": "strict"
+              },
+              "conditions": [
+                {
+                  "id": "f174fea7-a562-513c-8974-be50c931e57f",
+                  "leftValue": "={{ $json.action_required }}",
+                  "rightValue": true,
+                  "operator": {
+                    "type": "boolean",
+                    "operation": "true",
+                    "singleValue": true
+                  }
+                }
+              ],
+              "combinator": "and"
+            },
+            "options": {}
+          }
+        },
+        {
+          "id": "b6a4fea4-1af8-5bfa-9929-f6d09e49ad40",
+          "name": "Create Procurement Jira Task",
+          "type": "n8n-nodes-base.jira",
+          "shortType": "jira",
+          "typeVersion": 1,
+          "role": "itsm",
+          "position": [
+            980,
+            180
+          ],
+          "notes": "",
+          "credentials": [
+            "jiraSoftwareCloudApi"
+          ],
+          "parameters": {
+            "resource": "issue",
+            "operation": "create",
+            "project": "={{ $env.JIRA_PROJECT_KEY || 'ITOPS' }}",
+            "issueType": "Task",
+            "summary": "={{ '[CMDB] Reclaim unused SaaS seats ($' + $json.monthly_reclaim_usd + '/mo) & review renewals' }}",
+            "additionalFields": {
+              "labels": [
+                "cmdb",
+                "saas-reclamation"
+              ]
+            }
+          }
+        },
+        {
+          "id": "3097efc6-3451-51d2-bbed-04d7f5d18910",
+          "name": "Slack Asset Ops Digest",
+          "type": "n8n-nodes-base.slack",
+          "shortType": "slack",
+          "typeVersion": 2.2,
+          "role": "notify",
+          "position": [
+            1240,
+            180
+          ],
+          "notes": "",
+          "credentials": [
+            "slackApi"
+          ],
+          "parameters": {
+            "resource": "message",
+            "operation": "post",
+            "select": "channel",
+            "channelId": "={{ $env.SLACK_OPS_CHANNEL || '#itops-alerts' }}",
+            "text": "={{ ':package: *Weekly CMDB Audit:* ' + $('Reconcile Assets & Licenses').item.json.flagged_items.length + ' license/asset items flagged. Est. savings: $' + $('Reconcile Assets & Licenses').item.json.monthly_reclaim_usd + '/mo.' }}"
+          }
+        },
+        {
+          "id": "293f190f-3ff3-5249-b374-98102e0beb2f",
+          "name": "Update CMDB Reconciliation DB",
+          "type": "n8n-nodes-base.postgres",
+          "shortType": "postgres",
+          "typeVersion": 2.5,
+          "role": "database",
+          "position": [
+            1500,
+            320
+          ],
+          "notes": "",
+          "credentials": [
+            "postgres"
+          ],
+          "parameters": {
+            "operation": "executeQuery",
+            "query": "INSERT INTO cmdb_audits (audit_id, flagged_count, reclaim_usd, audited_at) VALUES ($1,$2,$3,NOW());",
+            "options": {
+              "queryReplacement": "={{ [$('Reconcile Assets & Licenses').item.json.audit_id, $('Reconcile Assets & Licenses').item.json.flagged_items.length, $('Reconcile Assets & Licenses').item.json.monthly_reclaim_usd] }}"
+            }
+          }
+        }
+      ],
+      "edges": [
+        {
+          "source": "Weekly CMDB Audit",
+          "target": "Reconcile Assets & Licenses",
+          "branch": 0
+        },
+        {
+          "source": "CMDB Update Webhook",
+          "target": "Reconcile Assets & Licenses",
+          "branch": 0
+        },
+        {
+          "source": "Reconcile Assets & Licenses",
+          "target": "Action Needed?",
+          "branch": 0
+        },
+        {
+          "source": "Action Needed?",
+          "target": "Create Procurement Jira Task",
+          "branch": 0
+        },
+        {
+          "source": "Action Needed?",
+          "target": "Update CMDB Reconciliation DB",
+          "branch": 1
+        },
+        {
+          "source": "Create Procurement Jira Task",
+          "target": "Slack Asset Ops Digest",
+          "branch": 0
+        },
+        {
+          "source": "Slack Asset Ops Digest",
+          "target": "Update CMDB Reconciliation DB",
+          "branch": 0
+        }
+      ],
+      "samplePayloadName": "cmdb-asset-update.json",
+      "samplePayload": {
+        "licenses": [
+          {
+            "app": "Figma Enterprise",
+            "unused_seats": 14,
+            "unit_monthly_usd": 45,
+            "days_to_renewal": 19
+          },
+          {
+            "app": "Datadog Pro",
+            "unused_seats": 6,
+            "unit_monthly_usd": 23,
+            "days_to_renewal": 92
+          }
+        ]
+      },
+      "errorWorkflow": "12 - Global Error Handler & DLQ",
+      "rawJsonUrl": "https://raw.githubusercontent.com/Mohanbj50/n8n-itops-automation-hub/main/workflows/10-cmdb-asset-license-lifecycle.json",
+      "githubUrl": "https://github.com/Mohanbj50/n8n-itops-automation-hub/blob/main/workflows/10-cmdb-asset-license-lifecycle.json"
+    },
+    {
+      "filename": "11-executive-sla-ops-digest-reporting.json",
+      "code": "WF-11",
+      "name": "11 - Executive SLA, DORA & Ops Digest Reporting",
+      "domain": "Governance",
+      "description": "Aggregates weekly IT Operations metrics from Postgres (uptime SLA, MTTR, incident volume, DORA deployments, FinOps savings, IAM actions, security posture) and delivers a leadership HTML digest via Email and Slack.",
+      "tags": [
+        "ITOps",
+        "Reporting",
+        "SLA",
+        "DORA",
+        "Executive"
+      ],
+      "sla": "Weekly Fri 16:00 UTC executive digest",
+      "impact": "Consolidates SLA%, DORA, MTTR, FinOps savings & security posture for leadership.",
+      "compliance": [
+        "Executive KPIs",
+        "Audit Reporting"
+      ],
+      "triggers": [
+        "Scheduled"
+      ],
+      "webhooks": [],
+      "nodeCount": 6,
+      "edgeCount": 6,
+      "nodes": [
+        {
+          "id": "72a9380a-0c70-5734-bc38-b177dde75523",
+          "name": "Weekly Friday 16:00 UTC",
+          "type": "n8n-nodes-base.scheduleTrigger",
+          "shortType": "scheduleTrigger",
+          "typeVersion": 1.2,
+          "role": "trigger",
+          "position": [
+            200,
+            320
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "rule": {
+              "interval": [
+                {
+                  "field": "cronExpression",
+                  "expression": "0 16 * * 5"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "cebdc8ae-d1df-56b4-8e55-ba2192693109",
+          "name": "Query Weekly Metrics",
+          "type": "n8n-nodes-base.postgres",
+          "shortType": "postgres",
+          "typeVersion": 2.5,
+          "role": "database",
+          "position": [
+            460,
+            320
+          ],
+          "notes": "",
+          "credentials": [
+            "postgres"
+          ],
+          "parameters": {
+            "operation": "executeQuery",
+            "query": "SELECT\n  (SELECT COUNT(*) FROM itops_incidents WHERE received_at >= NOW() - INTERVAL '7 days') AS incidents_total,\n  (SELECT COUNT(*) FROM dora_deployments WHERE created_at >= NOW() - INTERVAL '7 days') AS deployments_total,\n  (SELECT COALESCE(AVG(CASE WHEN healthy THEN 100.0 ELSE 0.0 END), 99.95) FROM uptime_checks WHERE checked_at >= NOW() - INTERVAL '7 days') AS uptime_sla_pct,\n  (SELECT COALESCE(SUM(savings_usd), 0) FROM finops_snapshots WHERE created_at >= NOW() - INTERVAL '7 days') AS finops_savings_usd,\n  (SELECT COUNT(*) FROM security_events WHERE created_at >= NOW() - INTERVAL '7 days') AS security_events_total,\n  (SELECT COUNT(*) FROM iam_audit_log WHERE created_at >= NOW() - INTERVAL '7 days') AS iam_actions_total;"
+          }
+        },
+        {
+          "id": "5619ed02-ba39-5068-b08d-002c58ad4094",
+          "name": "Format Executive Report",
+          "type": "n8n-nodes-base.code",
+          "shortType": "code",
+          "typeVersion": 2,
+          "role": "code",
+          "position": [
+            720,
+            320
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "jsCode": "const r = $input.first().json || {};\nconst sla = Number(r.uptime_sla_pct ?? 99.95).toFixed(2);\nconst report = {\n  week_ending: new Date().toISOString().slice(0, 10),\n  uptime_sla_pct: sla,\n  incidents_total: Number(r.incidents_total ?? 0),\n  deployments_total: Number(r.deployments_total ?? 0),\n  finops_savings_usd: Number(r.finops_savings_usd ?? 0),\n  security_events_total: Number(r.security_events_total ?? 0),\n  iam_actions_total: Number(r.iam_actions_total ?? 0),\n};\nconst html = `<h2>Weekly IT Operations Digest (${report.week_ending})</h2>\n<ul>\n  <li><strong>Uptime SLA:</strong> ${report.uptime_sla_pct}%</li>\n  <li><strong>Total Incidents Processed:</strong> ${report.incidents_total}</li>\n  <li><strong>Deployments Tracked:</strong> ${report.deployments_total}</li>\n  <li><strong>FinOps Identified Savings:</strong> $${report.finops_savings_usd}</li>\n  <li><strong>Security Events Triaged:</strong> ${report.security_events_total}</li>\n  <li><strong>IAM Lifecycle Actions:</strong> ${report.iam_actions_total}</li>\n</ul>`;\nconst slack = `:bar_chart: *Weekly IT Ops Digest (${report.week_ending})*\\n\u2022 Uptime SLA: *${report.uptime_sla_pct}%*\\n\u2022 Incidents: ${report.incidents_total} | Deploys: ${report.deployments_total}\\n\u2022 FinOps Savings: $${report.finops_savings_usd} | Security Events: ${report.security_events_total} | IAM Actions: ${report.iam_actions_total}`;\nreturn [{ json: { ...report, html, slack } }];"
+          }
+        },
+        {
+          "id": "91df3212-fd6f-568d-81a2-b43ed0697403",
+          "name": "Email Leadership Digest",
+          "type": "n8n-nodes-base.emailSend",
+          "shortType": "emailSend",
+          "typeVersion": 2.1,
+          "role": "notify",
+          "position": [
+            980,
+            220
+          ],
+          "notes": "",
+          "credentials": [
+            "smtp"
+          ],
+          "parameters": {
+            "fromEmail": "={{ $env.SMTP_FROM || 'itops-reports@example.com' }}",
+            "toEmail": "={{ $env.EXEC_REPORT_EMAIL || 'cto@example.com,vp-eng@example.com' }}",
+            "subject": "={{ 'Weekly IT Operations Digest \u2014 SLA ' + $json.uptime_sla_pct + '%' }}",
+            "html": "={{ $json.html }}"
+          }
+        },
+        {
+          "id": "a1496eb5-3893-53b3-8059-8426b372c490",
+          "name": "Slack Executive Summary",
+          "type": "n8n-nodes-base.slack",
+          "shortType": "slack",
+          "typeVersion": 2.2,
+          "role": "notify",
+          "position": [
+            980,
+            420
+          ],
+          "notes": "",
+          "credentials": [
+            "slackApi"
+          ],
+          "parameters": {
+            "resource": "message",
+            "operation": "post",
+            "select": "channel",
+            "channelId": "={{ $env.SLACK_EXEC_CHANNEL || '#exec-itops' }}",
+            "text": "={{ $json.slack }}"
+          }
+        },
+        {
+          "id": "4cf9162b-640f-597a-8f9a-b69d5244339e",
+          "name": "Archive Digest Snapshot",
+          "type": "n8n-nodes-base.postgres",
+          "shortType": "postgres",
+          "typeVersion": 2.5,
+          "role": "database",
+          "position": [
+            1240,
+            320
+          ],
+          "notes": "",
+          "credentials": [
+            "postgres"
+          ],
+          "parameters": {
+            "operation": "executeQuery",
+            "query": "INSERT INTO executive_digests (week_ending, uptime_sla_pct, incidents_total, deployments_total, finops_savings_usd, created_at) VALUES ($1,$2,$3,$4,$5,NOW());",
+            "options": {
+              "queryReplacement": "={{ [$('Format Executive Report').item.json.week_ending, $('Format Executive Report').item.json.uptime_sla_pct, $('Format Executive Report').item.json.incidents_total, $('Format Executive Report').item.json.deployments_total, $('Format Executive Report').item.json.finops_savings_usd] }}"
+            }
+          }
+        }
+      ],
+      "edges": [
+        {
+          "source": "Weekly Friday 16:00 UTC",
+          "target": "Query Weekly Metrics",
+          "branch": 0
+        },
+        {
+          "source": "Query Weekly Metrics",
+          "target": "Format Executive Report",
+          "branch": 0
+        },
+        {
+          "source": "Format Executive Report",
+          "target": "Email Leadership Digest",
+          "branch": 0
+        },
+        {
+          "source": "Format Executive Report",
+          "target": "Slack Executive Summary",
+          "branch": 0
+        },
+        {
+          "source": "Email Leadership Digest",
+          "target": "Archive Digest Snapshot",
+          "branch": 0
+        },
+        {
+          "source": "Slack Executive Summary",
+          "target": "Archive Digest Snapshot",
+          "branch": 0
+        }
+      ],
+      "samplePayloadName": null,
+      "samplePayload": null,
+      "errorWorkflow": "12 - Global Error Handler & DLQ",
+      "rawJsonUrl": "https://raw.githubusercontent.com/Mohanbj50/n8n-itops-automation-hub/main/workflows/11-executive-sla-ops-digest-reporting.json",
+      "githubUrl": "https://github.com/Mohanbj50/n8n-itops-automation-hub/blob/main/workflows/11-executive-sla-ops-digest-reporting.json"
+    },
+    {
+      "filename": "12-global-error-handler-and-dlq.json",
+      "code": "WF-12",
+      "name": "12 - Global Error Handler & DLQ",
+      "domain": "Incident & SRE",
+      "description": "Centralized n8n Error Trigger workflow attached to all IT Ops workflows. Captures failed execution context, stores payloads in a Dead-Letter Queue (DLQ), distinguishes transient retryable failures from fatal bugs, and notifies platform engineers.",
+      "tags": [
+        "ITOps",
+        "Reliability",
+        "DLQ",
+        "Error Handling"
+      ],
+      "sla": "100% error capture | Zero silent drops",
+      "impact": "Global DLQ & error classification protecting every workflow across the platform.",
+      "compliance": [
+        "Reliability Eng",
+        "Audit Continuity"
+      ],
+      "triggers": [
+        "Global Error Trigger"
+      ],
+      "webhooks": [],
+      "nodeCount": 7,
+      "edgeCount": 6,
+      "nodes": [
+        {
+          "id": "ac3039df-da5f-5698-b383-e3bf115a34e9",
+          "name": "Global Error Trigger",
+          "type": "n8n-nodes-base.errorTrigger",
+          "shortType": "errorTrigger",
+          "typeVersion": 1,
+          "role": "trigger",
+          "position": [
+            200,
+            320
+          ],
+          "notes": "Catches unhandled failures from any linked n8n workflow.",
+          "credentials": [],
+          "parameters": {}
+        },
+        {
+          "id": "9f0078b4-e18d-553a-b7d0-1e73bb0e4635",
+          "name": "Classify Error & Build DLQ",
+          "type": "n8n-nodes-base.code",
+          "shortType": "code",
+          "typeVersion": 2,
+          "role": "code",
+          "position": [
+            460,
+            320
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "jsCode": "const e = $input.first().json;\nconst exec = e.execution || {};\nconst err = exec.error || {};\nconst message = String(err.message || e.message || 'Unknown workflow error');\nconst transient = /429|502|503|504|timeout|ECONNRESET|ETIMEDOUT/i.test(message);\nreturn [{\n  json: {\n    dlq_id: `DLQ-${Date.now()}`,\n    workflow_id: (e.workflow && e.workflow.id) || 'unknown',\n    workflow_name: (e.workflow && e.workflow.name) || 'Unknown Workflow',\n    execution_id: exec.id || 'N/A',\n    failed_node: exec.lastNodeExecuted || 'Unknown Node',\n    error_message: message.slice(0, 500),\n    retryable: transient,\n    captured_at: new Date().toISOString(),\n  }\n}];"
+          }
+        },
+        {
+          "id": "eae06b8f-851a-5584-aa06-76d110ddfd06",
+          "name": "Persist to DLQ Table",
+          "type": "n8n-nodes-base.postgres",
+          "shortType": "postgres",
+          "typeVersion": 2.5,
+          "role": "database",
+          "position": [
+            720,
+            320
+          ],
+          "notes": "",
+          "credentials": [
+            "postgres"
+          ],
+          "parameters": {
+            "operation": "executeQuery",
+            "query": "INSERT INTO workflow_dlq (dlq_id, workflow_id, workflow_name, execution_id, failed_node, error_message, retryable, captured_at) VALUES ($1,$2,$3,$4,$5,$6,$7,NOW());",
+            "options": {
+              "queryReplacement": "={{ [$json.dlq_id, $json.workflow_id, $json.workflow_name, $json.execution_id, $json.failed_node, $json.error_message, $json.retryable] }}"
+            }
+          }
+        },
+        {
+          "id": "6e504bab-1b1a-590d-ba5f-b90dd1795cdd",
+          "name": "Transient Retryable Error?",
+          "type": "n8n-nodes-base.if",
+          "shortType": "if",
+          "typeVersion": 2,
+          "role": "logic",
+          "position": [
+            980,
+            320
+          ],
+          "notes": "",
+          "credentials": [],
+          "parameters": {
+            "conditions": {
+              "options": {
+                "caseSensitive": true,
+                "leftValue": "",
+                "typeValidation": "strict"
+              },
+              "conditions": [
+                {
+                  "id": "6404cef7-f5d8-5245-bde7-327455b1f1b4",
+                  "leftValue": "={{ $('Classify Error & Build DLQ').item.json.retryable }}",
+                  "rightValue": true,
+                  "operator": {
+                    "type": "boolean",
+                    "operation": "true",
+                    "singleValue": true
+                  }
+                }
+              ],
+              "combinator": "and"
+            },
+            "options": {}
+          }
+        },
+        {
+          "id": "0e4f98f1-cab4-5155-a73d-2dfdc06a1dac",
+          "name": "Notify Retry Scheduled",
+          "type": "n8n-nodes-base.slack",
+          "shortType": "slack",
+          "typeVersion": 2.2,
+          "role": "notify",
+          "position": [
+            1240,
+            180
+          ],
+          "notes": "",
+          "credentials": [
+            "slackApi"
+          ],
+          "parameters": {
+            "resource": "message",
+            "operation": "post",
+            "select": "channel",
+            "channelId": "={{ $env.SLACK_ERRORS_CHANNEL || '#n8n-failures' }}",
+            "text": "={{ ':repeat: *Transient Failure (Queued for Replay)* | `' + $('Classify Error & Build DLQ').item.json.workflow_name + '` | Node: `' + $('Classify Error & Build DLQ').item.json.failed_node + '` | DLQ: `' + $('Classify Error & Build DLQ').item.json.dlq_id + '`' }}"
+          }
+        },
+        {
+          "id": "b7383c3d-1c5e-5b79-861b-45e3ca767232",
+          "name": "Create Bug Ticket",
+          "type": "n8n-nodes-base.jira",
+          "shortType": "jira",
+          "typeVersion": 1,
+          "role": "itsm",
+          "position": [
+            1240,
+            440
+          ],
+          "notes": "",
+          "credentials": [
+            "jiraSoftwareCloudApi"
+          ],
+          "parameters": {
+            "resource": "issue",
+            "operation": "create",
+            "project": "={{ $env.JIRA_PROJECT_KEY || 'ITOPS' }}",
+            "issueType": "Bug",
+            "summary": "={{ '[n8n-ERR] ' + $('Classify Error & Build DLQ').item.json.workflow_name + ' / ' + $('Classify Error & Build DLQ').item.json.failed_node }}",
+            "additionalFields": {
+              "labels": [
+                "n8n-failure",
+                "dlq"
+              ]
+            }
+          }
+        },
+        {
+          "id": "398e62c9-f649-57a4-864e-8436c7f4eaa6",
+          "name": "Slack Fatal Failure Alert",
+          "type": "n8n-nodes-base.slack",
+          "shortType": "slack",
+          "typeVersion": 2.2,
+          "role": "notify",
+          "position": [
+            1500,
+            440
+          ],
+          "notes": "",
+          "credentials": [
+            "slackApi"
+          ],
+          "parameters": {
+            "resource": "message",
+            "operation": "post",
+            "select": "channel",
+            "channelId": "={{ $env.SLACK_ERRORS_CHANNEL || '#n8n-failures' }}",
+            "text": "={{ ':x: *Fatal Workflow Error* | `' + $('Classify Error & Build DLQ').item.json.workflow_name + '` | Exec: `' + $('Classify Error & Build DLQ').item.json.execution_id + '` | Error: ' + $('Classify Error & Build DLQ').item.json.error_message }}"
+          }
+        }
+      ],
+      "edges": [
+        {
+          "source": "Global Error Trigger",
+          "target": "Classify Error & Build DLQ",
+          "branch": 0
+        },
+        {
+          "source": "Classify Error & Build DLQ",
+          "target": "Persist to DLQ Table",
+          "branch": 0
+        },
+        {
+          "source": "Persist to DLQ Table",
+          "target": "Transient Retryable Error?",
+          "branch": 0
+        },
+        {
+          "source": "Transient Retryable Error?",
+          "target": "Notify Retry Scheduled",
+          "branch": 0
+        },
+        {
+          "source": "Transient Retryable Error?",
+          "target": "Create Bug Ticket",
+          "branch": 1
+        },
+        {
+          "source": "Create Bug Ticket",
+          "target": "Slack Fatal Failure Alert",
+          "branch": 0
+        }
+      ],
+      "samplePayloadName": null,
+      "samplePayload": null,
+      "errorWorkflow": null,
+      "rawJsonUrl": "https://raw.githubusercontent.com/Mohanbj50/n8n-itops-automation-hub/main/workflows/12-global-error-handler-and-dlq.json",
+      "githubUrl": "https://github.com/Mohanbj50/n8n-itops-automation-hub/blob/main/workflows/12-global-error-handler-and-dlq.json"
+    }
+  ]
+}

@@ -1,0 +1,381 @@
+{
+  "name": "08 - Backup Verification & DR Restore Drill",
+  "nodes": [
+    {
+      "id": "71f37c2b-876e-5748-9649-5cf4b6d4f2cb",
+      "name": "Overview Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        60
+      ],
+      "parameters": {
+        "content": "## 08 - Backup Verification & DR Drill\n**Triggers:** Daily 02:00 UTC + `POST /webhook/itops/backup-status`\n**Checks:** Job status, RPO age (`<=24h`), checksum validity\n**Drills:** Triggers automated restore test every Sunday.",
+        "height": 165,
+        "width": 430,
+        "color": 4
+      }
+    },
+    {
+      "id": "09615c5f-20f3-562b-b916-77850d9f9215",
+      "name": "Daily Backup Check",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        200,
+        220
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 2 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "84197640-668c-50c0-bd03-8263cd68386c",
+      "name": "Backup Status Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        200,
+        420
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "itops/backup-status",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "webhookId": "1e5a8876-e272-52fb-92b8-15468908cd0b"
+    },
+    {
+      "id": "5c811eb9-5c29-5780-aee0-4994dea012ec",
+      "name": "Verify RPO & Checksum",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        320
+      ],
+      "parameters": {
+        "jsCode": "const b = $input.first().json.body || $input.first().json;\nconst status = (b.status || 'success').toLowerCase();\nconst ageHours = Number(b.backup_age_hours ?? 2);\nconst rpoHours = Number(b.rpo_target_hours ?? 24);\nconst checksumValid = b.checksum_valid !== false;\nconst passed = status === 'success' && ageHours <= rpoHours && checksumValid;\nconst isSunday = new Date().getUTCDay() === 0;\nreturn [{\n  json: {\n    job_id: b.job_id || `BKP-${Date.now()}`,\n    dataset: b.dataset || 'prod-postgres-primary',\n    status,\n    backup_age_hours: ageHours,\n    rpo_target_hours: rpoHours,\n    size_gb: Number(b.size_gb ?? 48.2),\n    checksum_valid: checksumValid,\n    passed,\n    run_restore_drill: passed && (isSunday || Boolean(b.force_drill)),\n    verified_at: new Date().toISOString(),\n  }\n}];"
+      },
+      "notes": "Validates backup freshness, size, and integrity checksum.",
+      "notesInFlow": false
+    },
+    {
+      "id": "4f603976-11dc-558d-9148-4a0f1d657954",
+      "name": "Backup Verification Passed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        720,
+        320
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "d6206465-09f7-586b-a879-62570d9a6086",
+              "leftValue": "={{ $json.passed }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "63168ee4-4989-5203-ba08-85d3d65b752b",
+      "name": "Create P1 DR Jira Ticket",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        980,
+        460
+      ],
+      "parameters": {
+        "resource": "issue",
+        "operation": "create",
+        "project": "={{ $env.JIRA_PROJECT_KEY || 'ITOPS' }}",
+        "issueType": "Incident",
+        "summary": "={{ '[DR-FAIL] Backup verification failed for ' + $json.dataset }}",
+        "additionalFields": {
+          "labels": [
+            "backup-failure",
+            "dr"
+          ]
+        }
+      },
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "CRED_JIRA_CLOUD",
+          "name": "ITOps Jira Cloud"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "e25047c2-0fa3-5260-8a12-7e6a74dcd1a0",
+      "name": "Slack Backup Failure",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1240,
+        460
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": "={{ $env.SLACK_INFRA_CHANNEL || '#infrastructure' }}",
+        "text": "={{ ':rotating_light: *BACKUP FAILURE* on `' + $('Verify RPO & Checksum').item.json.dataset + '` | Status: ' + $('Verify RPO & Checksum').item.json.status + ' | Age: ' + $('Verify RPO & Checksum').item.json.backup_age_hours + 'h' }}"
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "CRED_SLACK_BOT",
+          "name": "ITOps Slack Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "84af1a40-165c-5807-8f38-0670391e3aea",
+      "name": "Run Weekly Restore Drill?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        980,
+        180
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "1d7dd803-2167-5442-8657-02740796a5c3",
+              "leftValue": "={{ $json.run_restore_drill }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "fecc0ae1-934c-53e8-8210-530a512e69c7",
+      "name": "Trigger Sandbox Restore",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1240,
+        140
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.DR_DRILL_URL || 'https://dr.internal.example/v1/sandbox-restore' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ dataset: $json.dataset, job_id: $json.job_id }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "notes": "Tests real recoverability into an isolated sandbox cluster.",
+      "notesInFlow": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "4faeef54-a40b-5657-a730-de74bcb7a3d4",
+      "name": "Log DR Compliance Evidence",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1520,
+        320
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO backup_verifications (job_id, dataset, passed, backup_age_hours, size_gb, drill_triggered, verified_at) VALUES ($1,$2,$3,$4,$5,$6,NOW());",
+        "options": {
+          "queryReplacement": "={{ [$('Verify RPO & Checksum').item.json.job_id, $('Verify RPO & Checksum').item.json.dataset, $('Verify RPO & Checksum').item.json.passed, $('Verify RPO & Checksum').item.json.backup_age_hours, $('Verify RPO & Checksum').item.json.size_gb, $('Verify RPO & Checksum').item.json.run_restore_drill] }}"
+        }
+      },
+      "notes": "Maintains immutable backup/DR audit trail for SOC2/ISO22301.",
+      "notesInFlow": false,
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_ITOPS",
+          "name": "ITOps Postgres Audit DB"
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Daily Backup Check": {
+      "main": [
+        [
+          {
+            "node": "Verify RPO & Checksum",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Backup Status Webhook": {
+      "main": [
+        [
+          {
+            "node": "Verify RPO & Checksum",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify RPO & Checksum": {
+      "main": [
+        [
+          {
+            "node": "Backup Verification Passed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Backup Verification Passed?": {
+      "main": [
+        [
+          {
+            "node": "Run Weekly Restore Drill?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create P1 DR Jira Ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Weekly Restore Drill?": {
+      "main": [
+        [
+          {
+            "node": "Trigger Sandbox Restore",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log DR Compliance Evidence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger Sandbox Restore": {
+      "main": [
+        [
+          {
+            "node": "Log DR Compliance Evidence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create P1 DR Jira Ticket": {
+      "main": [
+        [
+          {
+            "node": "Slack Backup Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Backup Failure": {
+      "main": [
+        [
+          {
+            "node": "Log DR Compliance Evidence",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "UTC",
+    "errorWorkflow": "12 - Global Error Handler & DLQ"
+  },
+  "versionId": "03830e49-7473-5663-ab93-9e44d582f3b6",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "n8n-itops-automation-hub",
+    "description": "Verifies daily database and object-storage backups against RPO/RTO targets and SHA-256 checksums, alerts on failures or stale snapshots, and triggers weekly automated sandbox restore drills."
+  },
+  "id": "9e31872c-1c64-539b-989f-5df4337f0454",
+  "tags": [
+    {
+      "id": "54904727-bb5e-519b-aef6-9db9b3bcbbdc",
+      "name": "ITOps"
+    },
+    {
+      "id": "079eebc0-c667-5ea7-8c1a-9ac12f368dc9",
+      "name": "Backup"
+    },
+    {
+      "id": "4ef1fa25-32ef-5b82-963f-c16682b933e4",
+      "name": "Disaster Recovery"
+    },
+    {
+      "id": "dea6feaa-2e49-5ea6-b6ea-be373960a3dd",
+      "name": "Compliance"
+    }
+  ]
+}

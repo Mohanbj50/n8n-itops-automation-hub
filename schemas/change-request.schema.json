@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ITIL Change Request",
+  "type": "object",
+  "required": [
+    "change_type",
+    "title",
+    "service",
+    "requester"
+  ],
+  "properties": {
+    "change_id": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "change_type": {
+      "type": "string",
+      "enum": [
+        "standard",
+        "normal",
+        "emergency"
+      ]
+    },
+    "service": {
+      "type": "string"
+    },
+    "environment": {
+      "type": "string"
+    },
+    "requester": {
+      "type": "string"
+    },
+    "downtime_expected": {
+      "type": "boolean"
+    },
+    "has_rollback_plan": {
+      "type": "boolean"
+    },
+    "force_freeze": {
+      "type": "boolean"
+    }
+  }
+}

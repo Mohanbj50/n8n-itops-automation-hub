@@ -1,0 +1,8 @@
+{
+  "action": "leaver",
+  "employee_id": "EMP-1093",
+  "full_name": "Rohan Kulkarni",
+  "email": "rohan.kulkarni@example.com",
+  "department": "security",
+  "manager_email": "ciso@example.com"
+}

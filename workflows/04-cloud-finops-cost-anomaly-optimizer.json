@@ -1,0 +1,340 @@
+{
+  "name": "04 - Cloud FinOps Cost Anomaly & Optimizer",
+  "nodes": [
+    {
+      "id": "20820e58-5a24-54c0-a9c6-5367e32b375f",
+      "name": "Overview Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        60
+      ],
+      "parameters": {
+        "content": "## 04 - Cloud FinOps Cost Anomaly & Optimizer\n**Triggers:** Daily 08:00 UTC + `POST /webhook/itops/finops-anomaly`\n**Thresholds:** Variance `>20%` OR delta `>$500/day`\n**Outputs:** Right-sizing recommendations, Jira ticket, Slack & Finance email.",
+        "height": 165,
+        "width": 430,
+        "color": 6
+      }
+    },
+    {
+      "id": "cdda0840-22ae-5ec2-9f08-96897ff39c22",
+      "name": "Daily Cost Scan",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        200,
+        220
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      },
+      "notes": "Runs daily cloud billing check at 08:00 UTC.",
+      "notesInFlow": false
+    },
+    {
+      "id": "f1eef561-4be7-581f-b0a8-7c0cb624a041",
+      "name": "Cost Anomaly Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        200,
+        420
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "itops/finops-anomaly",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "notes": "Accepts real-time AWS Cost Anomaly Detection / Azure Cost Management webhooks.",
+      "notesInFlow": false,
+      "webhookId": "c702a05e-700b-5cfc-9dd0-9000477249bf"
+    },
+    {
+      "id": "c38b1e53-8aae-5c37-adbc-762507c36272",
+      "name": "Analyze Spend & Idle Assets",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        320
+      ],
+      "parameters": {
+        "jsCode": "const input = $input.first().json.body || $input.first().json;\nconst baseline = Number(input.baseline_daily_usd ?? 2400);\nconst actual = Number(input.actual_daily_usd ?? 3180);\nconst delta = +(actual - baseline).toFixed(2);\nconst pct = baseline > 0 ? +((delta / baseline) * 100).toFixed(1) : 0;\nconst idleResources = input.idle_resources || [\n  { id: 'vol-0a91f', type: 'unattached_ebs', monthly_usd: 140 },\n  { id: 'vm-analytics-staging', type: 'underutilized_vm_cpu_4pct', monthly_usd: 420 },\n];\nconst monthlySavings = idleResources.reduce((acc, r) => acc + Number(r.monthly_usd || 0), 0);\nconst anomaly = pct >= 20 || delta >= 500;\nreturn [{\n  json: {\n    cloud: input.cloud || 'multi-cloud',\n    account: input.account || 'prod-global',\n    service: input.service || 'compute-and-storage',\n    baseline_daily_usd: baseline,\n    actual_daily_usd: actual,\n    delta_usd: delta,\n    variance_pct: pct,\n    anomaly_detected: anomaly,\n    idle_resources: idleResources,\n    estimated_monthly_savings_usd: monthlySavings,\n    analyzed_at: new Date().toISOString(),\n  }\n}];"
+      },
+      "notes": "Normalizes multi-cloud billing deltas and calculates potential monthly savings.",
+      "notesInFlow": false
+    },
+    {
+      "id": "41982b4b-04f9-5dcb-ada6-4a7b7c6edd23",
+      "name": "Anomaly Threshold Breached?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        720,
+        320
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "1507fc29-97d1-5a19-a6f9-54a7ded7a543",
+              "leftValue": "={{ $json.anomaly_detected }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "29455fea-8573-54f7-89da-5c1b04346044",
+      "name": "Create FinOps Jira Ticket",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        980,
+        180
+      ],
+      "parameters": {
+        "resource": "issue",
+        "operation": "create",
+        "project": "={{ $env.JIRA_PROJECT_KEY || 'ITOPS' }}",
+        "issueType": "Task",
+        "summary": "={{ '[FinOps] Spend spike +' + $json.variance_pct + '% ($' + $json.delta_usd + ') in ' + $json.account }}",
+        "additionalFields": {
+          "labels": [
+            "finops",
+            "cost-anomaly"
+          ]
+        }
+      },
+      "notes": "Tracks anomaly investigation and idle resource reclamation.",
+      "notesInFlow": false,
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "CRED_JIRA_CLOUD",
+          "name": "ITOps Jira Cloud"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "4ce89736-d546-50eb-ae11-1164441e2c3b",
+      "name": "Slack FinOps Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1220,
+        120
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": "={{ $env.SLACK_FINOPS_CHANNEL || '#finops' }}",
+        "text": "={{ ':money_with_wings: *Cloud Spend Anomaly* (`' + $('Analyze Spend & Idle Assets').item.json.cloud + '`): +$' + $('Analyze Spend & Idle Assets').item.json.delta_usd + ' (+' + $('Analyze Spend & Idle Assets').item.json.variance_pct + '%). Potential monthly savings: $' + $('Analyze Spend & Idle Assets').item.json.estimated_monthly_savings_usd }}"
+      },
+      "notes": "Shares anomaly summary with platform & FinOps owners.",
+      "notesInFlow": false,
+      "credentials": {
+        "slackApi": {
+          "id": "CRED_SLACK_BOT",
+          "name": "ITOps Slack Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "0fc657cc-8aa4-5a2c-a4d5-86f47f7ac5b0",
+      "name": "Email Finance Lead",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1460,
+        120
+      ],
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM || 'itops-bot@example.com' }}",
+        "toEmail": "={{ $env.FINANCE_ALERT_EMAIL || 'finops@example.com' }}",
+        "subject": "={{ 'Cloud Cost Anomaly Alert: +' + $('Analyze Spend & Idle Assets').item.json.variance_pct + '%' }}",
+        "text": "={{ 'Daily spend reached $' + $('Analyze Spend & Idle Assets').item.json.actual_daily_usd + ' vs baseline $' + $('Analyze Spend & Idle Assets').item.json.baseline_daily_usd + '. Identified idle savings: $' + $('Analyze Spend & Idle Assets').item.json.estimated_monthly_savings_usd + '/mo.' }}"
+      },
+      "notes": "Notifies Finance/Cloud Governance lead of budget variance.",
+      "notesInFlow": false,
+      "credentials": {
+        "smtp": {
+          "id": "CRED_SMTP_RELAY",
+          "name": "Corporate SMTP Relay"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "a3785ba5-6cdf-5673-ae3b-f2d73e154985",
+      "name": "Persist Cost Snapshot",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1700,
+        320
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO finops_snapshots (cloud, account, baseline_usd, actual_usd, variance_pct, anomaly, savings_usd, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,NOW());",
+        "options": {
+          "queryReplacement": "={{ [$('Analyze Spend & Idle Assets').item.json.cloud, $('Analyze Spend & Idle Assets').item.json.account, $('Analyze Spend & Idle Assets').item.json.baseline_daily_usd, $('Analyze Spend & Idle Assets').item.json.actual_daily_usd, $('Analyze Spend & Idle Assets').item.json.variance_pct, $('Analyze Spend & Idle Assets').item.json.anomaly_detected, $('Analyze Spend & Idle Assets').item.json.estimated_monthly_savings_usd] }}"
+        }
+      },
+      "notes": "Records historical spend variance for executive reporting.",
+      "notesInFlow": false,
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_ITOPS",
+          "name": "ITOps Postgres Audit DB"
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Daily Cost Scan": {
+      "main": [
+        [
+          {
+            "node": "Analyze Spend & Idle Assets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cost Anomaly Webhook": {
+      "main": [
+        [
+          {
+            "node": "Analyze Spend & Idle Assets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze Spend & Idle Assets": {
+      "main": [
+        [
+          {
+            "node": "Anomaly Threshold Breached?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anomaly Threshold Breached?": {
+      "main": [
+        [
+          {
+            "node": "Create FinOps Jira Ticket",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Persist Cost Snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create FinOps Jira Ticket": {
+      "main": [
+        [
+          {
+            "node": "Slack FinOps Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack FinOps Alert": {
+      "main": [
+        [
+          {
+            "node": "Email Finance Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email Finance Lead": {
+      "main": [
+        [
+          {
+            "node": "Persist Cost Snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "UTC",
+    "errorWorkflow": "12 - Global Error Handler & DLQ"
+  },
+  "versionId": "b9a14d27-718d-56a8-a2b3-6de971118fcf",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "n8n-itops-automation-hub",
+    "description": "Detects cloud spend spikes across AWS, Azure, and GCP, identifies idle resources (unattached volumes, oversized VMs, stale snapshots), generates right-sizing recommendations, creates FinOps Jira tasks, and alerts finance."
+  },
+  "id": "968d61a6-58bf-5cdb-abf0-278ef69cd01e",
+  "tags": [
+    {
+      "id": "54904727-bb5e-519b-aef6-9db9b3bcbbdc",
+      "name": "ITOps"
+    },
+    {
+      "id": "35abc8f5-39e3-5041-9015-945215f3b88f",
+      "name": "FinOps"
+    },
+    {
+      "id": "472aa1c5-1316-5325-b585-e8829b60b8bf",
+      "name": "Cloud"
+    },
+    {
+      "id": "da929088-6e41-5d70-8a8e-c4210f16749e",
+      "name": "Cost Optimization"
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "licenses": [
+    {
+      "app": "Figma Enterprise",
+      "unused_seats": 14,
+      "unit_monthly_usd": 45,
+      "days_to_renewal": 19
+    },
+    {
+      "app": "Datadog Pro",
+      "unused_seats": 6,
+      "unit_monthly_usd": 23,
+      "days_to_renewal": 92
+    }
+  ]
+}

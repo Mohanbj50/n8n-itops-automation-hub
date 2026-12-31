@@ -1,0 +1,9 @@
+{
+  "alert_id": "ALRT-20261231-002",
+  "service": "analytics-worker",
+  "environment": "staging",
+  "severity": "P3",
+  "summary": "Disk utilization reached 82% on worker-node-04",
+  "description": "Non-critical disk usage warning; log rotation recommended.",
+  "source": "grafana"
+}

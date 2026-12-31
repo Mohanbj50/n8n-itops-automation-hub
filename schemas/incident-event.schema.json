@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ITOps Incident Event",
+  "type": "object",
+  "required": [
+    "alert_id",
+    "service",
+    "severity",
+    "summary"
+  ],
+  "properties": {
+    "alert_id": {
+      "type": "string",
+      "minLength": 3
+    },
+    "service": {
+      "type": "string"
+    },
+    "environment": {
+      "type": "string",
+      "enum": [
+        "production",
+        "staging",
+        "dev"
+      ]
+    },
+    "severity": {
+      "type": "string",
+      "enum": [
+        "P1",
+        "P2",
+        "P3",
+        "P4"
+      ]
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 5
+    },
+    "description": {
+      "type": "string"
+    },
+    "remediation_action": {
+      "type": "string",
+      "enum": [
+        "restart_service",
+        "scale_replicas",
+        "flush_cache",
+        "none"
+      ]
+    },
+    "source": {
+      "type": "string"
+    }
+  }
+}

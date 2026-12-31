@@ -1,0 +1,385 @@
+{
+  "name": "05 - ITSM Service Desk & SLA Triage",
+  "nodes": [
+    {
+      "id": "56b7041d-54d1-52de-bb48-8848ced2637e",
+      "name": "Overview Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        60
+      ],
+      "parameters": {
+        "content": "## 05 - ITSM Service Desk & SLA Triage\n**Trigger:** `POST /webhook/itops/itsm-ticket`\n**Auto-Deflection:** Matches VPN, MFA, password reset, and software requests to KB articles.\n**Routing:** Desktop, Network, Cloud, Access, or General Support.",
+        "height": 165,
+        "width": 430,
+        "color": 1
+      }
+    },
+    {
+      "id": "cc62d74d-4f54-5df7-aa4e-20607e6a345c",
+      "name": "Ticket Intake Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        200,
+        320
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "itops/itsm-ticket",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "notes": "Receives support tickets from portal, Slack bot, or email parser.",
+      "notesInFlow": false,
+      "webhookId": "f0bd822e-36e1-50b6-a3b8-1969bc557d45"
+    },
+    {
+      "id": "912f5f00-8a01-5bfa-ae7e-ccc1d5aee7f7",
+      "name": "Classify & Match KB",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        320
+      ],
+      "parameters": {
+        "jsCode": "const b = $input.first().json.body || $input.first().json;\nconst text = `${b.subject || ''} ${b.description || ''}`.toLowerCase();\nconst rules = [\n  { key: 'password', cat: 'Identity', group: 'IAM-Support', kb: 'https://kb.example.com/reset-password', auto: true, slaHours: 4 },\n  { key: 'mfa', cat: 'Identity', group: 'IAM-Support', kb: 'https://kb.example.com/mfa-enroll', auto: true, slaHours: 4 },\n  { key: 'vpn', cat: 'Network', group: 'NetOps', kb: 'https://kb.example.com/vpn-setup', auto: true, slaHours: 8 },\n  { key: 'laptop', cat: 'Hardware', group: 'Desktop-Support', kb: null, auto: false, slaHours: 24 },\n  { key: 'production', cat: 'Infrastructure', group: 'SRE-OnCall', kb: null, auto: false, slaHours: 1 },\n];\nconst match = rules.find(r => text.includes(r.key)) || { cat: 'General', group: 'L1-ServiceDesk', kb: null, auto: false, slaHours: 16 };\nconst urgency = (b.urgency || (match.slaHours <= 2 ? 'high' : 'normal')).toLowerCase();\nconst slaHours = urgency === 'critical' ? 1 : (urgency === 'high' ? 2 : match.slaHours);\nreturn [{\n  json: {\n    requester_email: b.requester_email || 'user@example.com',\n    subject: b.subject || 'IT Support Request',\n    description: b.description || '',\n    category: match.cat,\n    resolver_group: match.group,\n    kb_article: match.kb,\n    auto_resolvable: match.auto && b.allow_auto_deflect !== false,\n    urgency,\n    sla_hours: slaHours,\n    ticket_ref: `REQ-${Date.now().toString().slice(-6)}`,\n  }\n}];"
+      },
+      "notes": "Keyword & policy classifier assigning resolver group, SLA hours, and KB match.",
+      "notesInFlow": false
+    },
+    {
+      "id": "610222b0-d30c-501c-9b4c-7e7fbb13da7f",
+      "name": "Auto-Resolvable via KB?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        720,
+        320
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "0c3803f2-8e19-5fd0-b83e-25108bf8a166",
+              "leftValue": "={{ $json.auto_resolvable }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "77ff2cfe-f2c6-5ac6-baca-46dfc598fa11",
+      "name": "Send KB Self-Service Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        980,
+        160
+      ],
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM || 'servicedesk@example.com' }}",
+        "toEmail": "={{ $json.requester_email }}",
+        "subject": "={{ '[' + $json.ticket_ref + '] Quick Fix: ' + $json.subject }}",
+        "text": "={{ 'Hi! We found a self-service guide that solves most ' + $json.category + ' requests immediately:\\n' + $json.kb_article + '\\n\\nReply REOPEN if you still need an engineer.' }}"
+      },
+      "notes": "Deflects Tier-0 tickets with instant guided resolution.",
+      "notesInFlow": false,
+      "credentials": {
+        "smtp": {
+          "id": "CRED_SMTP_RELAY",
+          "name": "Corporate SMTP Relay"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "b75e62f5-a572-542e-9132-727a0133d1ab",
+      "name": "Create Routed Jira Ticket",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        980,
+        420
+      ],
+      "parameters": {
+        "resource": "issue",
+        "operation": "create",
+        "project": "={{ $env.JIRA_PROJECT_KEY || 'ITOPS' }}",
+        "issueType": "Task",
+        "summary": "={{ '[' + $json.ticket_ref + '][' + $json.category + '] ' + $json.subject }}",
+        "additionalFields": {
+          "labels": [
+            "itsm",
+            "auto-triaged"
+          ]
+        }
+      },
+      "notes": "Creates ticket assigned to the computed resolver queue.",
+      "notesInFlow": false,
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "CRED_JIRA_CLOUD",
+          "name": "ITOps Jira Cloud"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "cff1f7ae-770e-599a-a1de-f7a084df332c",
+      "name": "SLA <= 2 Hours?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1240,
+        420
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "3af035bb-abdd-5119-ab26-2b2abf04f597",
+              "leftValue": "={{ $('Classify & Match KB').item.json.sla_hours }}",
+              "rightValue": 2,
+              "operator": {
+                "type": "number",
+                "operation": "lte"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0b48556f-c68d-5e18-8c7c-3ad853310724",
+      "name": "Slack Urgent SLA Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1500,
+        360
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": "={{ $env.SLACK_HELPDESK_CHANNEL || '#service-desk' }}",
+        "text": "={{ ':hourglass_flowing_sand: *Urgent SLA Ticket* `' + $('Classify & Match KB').item.json.ticket_ref + '` (' + $('Classify & Match KB').item.json.sla_hours + 'h SLA) -> `' + $('Classify & Match KB').item.json.resolver_group + '`: ' + $('Classify & Match KB').item.json.subject }}"
+      },
+      "notes": "Flags tight-SLA tickets immediately inside #service-desk.",
+      "notesInFlow": false,
+      "credentials": {
+        "slackApi": {
+          "id": "CRED_SLACK_BOT",
+          "name": "ITOps Slack Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "1684fcfb-b89d-561f-b5b3-15b2fab46380",
+      "name": "Log ITSM Metrics DB",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1760,
+        320
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO itsm_tickets (ticket_ref, category, resolver_group, urgency, sla_hours, auto_deflected, created_at) VALUES ($1,$2,$3,$4,$5,$6,NOW());",
+        "options": {
+          "queryReplacement": "={{ [$('Classify & Match KB').item.json.ticket_ref, $('Classify & Match KB').item.json.category, $('Classify & Match KB').item.json.resolver_group, $('Classify & Match KB').item.json.urgency, $('Classify & Match KB').item.json.sla_hours, $('Classify & Match KB').item.json.auto_resolvable] }}"
+        }
+      },
+      "notes": "Logs deflection & SLA data for service desk analytics.",
+      "notesInFlow": false,
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_ITOPS",
+          "name": "ITOps Postgres Audit DB"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "3129ace9-4bca-5433-a7aa-75278e1aa0e3",
+      "name": "Respond Ticket Status",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2000,
+        320
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ticket_ref: $('Classify & Match KB').item.json.ticket_ref, status: $('Classify & Match KB').item.json.auto_resolvable ? 'deflected_kb' : 'routed', group: $('Classify & Match KB').item.json.resolver_group, sla_hours: $('Classify & Match KB').item.json.sla_hours }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Ticket Intake Webhook": {
+      "main": [
+        [
+          {
+            "node": "Classify & Match KB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify & Match KB": {
+      "main": [
+        [
+          {
+            "node": "Auto-Resolvable via KB?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Auto-Resolvable via KB?": {
+      "main": [
+        [
+          {
+            "node": "Send KB Self-Service Email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create Routed Jira Ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send KB Self-Service Email": {
+      "main": [
+        [
+          {
+            "node": "Log ITSM Metrics DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Routed Jira Ticket": {
+      "main": [
+        [
+          {
+            "node": "SLA <= 2 Hours?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SLA <= 2 Hours?": {
+      "main": [
+        [
+          {
+            "node": "Slack Urgent SLA Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log ITSM Metrics DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Urgent SLA Alert": {
+      "main": [
+        [
+          {
+            "node": "Log ITSM Metrics DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log ITSM Metrics DB": {
+      "main": [
+        [
+          {
+            "node": "Respond Ticket Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "UTC",
+    "errorWorkflow": "12 - Global Error Handler & DLQ"
+  },
+  "versionId": "9fd8dad8-cee2-573c-b67e-4328f1cbeaee",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "n8n-itops-automation-hub",
+    "description": "Automates IT Service Desk intake: classifies ticket category & urgency, matches self-service Knowledge Base articles for instant deflection, routes unresolved tickets to correct resolver group, enforces SLA timers, and triggers escalations."
+  },
+  "id": "42565551-2ebf-5371-914a-d5df30083939",
+  "tags": [
+    {
+      "id": "54904727-bb5e-519b-aef6-9db9b3bcbbdc",
+      "name": "ITOps"
+    },
+    {
+      "id": "ec39b7bf-1249-586c-9aaf-68e82f6cb681",
+      "name": "ITSM"
+    },
+    {
+      "id": "3ef1fdf3-439a-5470-acf8-541a9a580586",
+      "name": "Service Desk"
+    },
+    {
+      "id": "fc85c3aa-5291-5352-8e3c-093ed4a55fb4",
+      "name": "SLA"
+    }
+  ]
+}

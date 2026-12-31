@@ -1,0 +1,446 @@
+{
+  "name": "09 - Change Management & CAB Approval Workflow",
+  "nodes": [
+    {
+      "id": "e288347b-6b06-5a7c-bfcf-16fd56db7832",
+      "name": "Overview Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        60
+      ],
+      "parameters": {
+        "content": "## 09 - Change Management & CAB Approval\n**Trigger:** `POST /webhook/itops/change-request`\n**Types:** `standard` (auto-approve), `normal` (freeze check + CAB), `emergency` (eCAB + VP notice).",
+        "height": 165,
+        "width": 430,
+        "color": 5
+      }
+    },
+    {
+      "id": "d6673eae-9cf9-5aab-aacc-bc0b1dd3e727",
+      "name": "Change Request Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        200,
+        320
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "itops/change-request",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "7cf668c3-007c-580c-ad49-166901420a2d"
+    },
+    {
+      "id": "7c11599d-fb97-5686-861f-62bb202466c0",
+      "name": "Evaluate Risk & Freeze Window",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        320
+      ],
+      "parameters": {
+        "jsCode": "const b = $input.first().json.body || $input.first().json;\nconst changeType = (b.change_type || 'normal').toLowerCase();\nconst scheduledDate = b.scheduled_window ? new Date(b.scheduled_window) : new Date();\nconst isFridayEvening = scheduledDate.getUTCDay() === 5 && scheduledDate.getUTCHours() >= 18;\nconst inFreeze = Boolean(b.force_freeze) || isFridayEvening;\nconst riskScore = (b.downtime_expected ? 40 : 10) + (b.has_rollback_plan === false ? 45 : 5) + (b.environment === 'production' ? 25 : 5);\nreturn [{\n  json: {\n    change_id: b.change_id || `CHG-${Date.now().toString().slice(-6)}`,\n    title: b.title || 'Infrastructure change',\n    change_type: changeType,\n    service: b.service || 'core-platform',\n    requester: b.requester || 'engineer@example.com',\n    has_rollback_plan: b.has_rollback_plan !== false,\n    in_freeze_window: inFreeze,\n    risk_score: riskScore,\n    decision: changeType === 'standard' ? 'AUTO_APPROVED' : (changeType === 'normal' && inFreeze ? 'DEFERRED_FREEZE' : 'PENDING_APPROVAL'),\n  }\n}];"
+      },
+      "notes": "Evaluates ITIL change class, freeze policy, and rollback readiness.",
+      "notesInFlow": false
+    },
+    {
+      "id": "bfb24dea-6ffb-5e36-b2b8-c2727a8226c1",
+      "name": "Route Change Type",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        720,
+        320
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.change_type }}",
+                    "rightValue": "standard",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "standard"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.change_type }}",
+                    "rightValue": "normal",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "normal"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.change_type }}",
+                    "rightValue": "emergency",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "emergency"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      }
+    },
+    {
+      "id": "3634471a-10fa-5985-a1af-d84bfdc5cb2a",
+      "name": "Slack Auto-Approved Notice",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        980,
+        120
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": "={{ $env.SLACK_CHANGE_CHANNEL || '#change-log' }}",
+        "text": "={{ ':white_check_mark: *Standard Change Auto-Approved:* `' + $json.change_id + '` \u2014 ' + $json.title }}"
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "CRED_SLACK_BOT",
+          "name": "ITOps Slack Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "72ba8e17-a83f-51d9-86a9-e7042f255441",
+      "name": "Blocked by Freeze Window?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        980,
+        320
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c3ed3166-cfad-52a2-aebe-6d9961a349d6",
+              "leftValue": "={{ $json.in_freeze_window }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "36f77cb4-96f8-5cac-9b8e-73bfe479aed0",
+      "name": "Respond 409 Freeze Deferred",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1240,
+        260
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ change_id: $json.change_id, decision: 'DEFERRED_FREEZE', reason: 'Normal changes are blocked during change freeze windows.' }) }}",
+        "options": {
+          "responseCode": 409
+        }
+      }
+    },
+    {
+      "id": "708ebc15-c968-54d5-aef0-cfb9d7c54700",
+      "name": "Request CAB Review",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1240,
+        400
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": "={{ $env.SLACK_CAB_CHANNEL || '#cab-approvals' }}",
+        "text": "={{ ':clipboard: *CAB Approval Needed:* `' + $json.change_id + '` | Risk: ' + $json.risk_score + '/100 | Service: `' + $json.service + '` | Rollback Plan: ' + $json.has_rollback_plan }}"
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "CRED_SLACK_BOT",
+          "name": "ITOps Slack Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "1c9e3460-c254-57a9-90cc-95a022d50dd4",
+      "name": "Notify eCAB & VP Eng",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        980,
+        540
+      ],
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM || 'change-mgmt@example.com' }}",
+        "toEmail": "={{ $env.ECAB_EMAIL || 'ecab@example.com' }}",
+        "subject": "={{ '[EMERGENCY CHANGE] ' + $json.change_id + ' - ' + $json.title }}",
+        "text": "={{ 'Emergency change submitted by ' + $json.requester + ' for ' + $json.service + '. Risk score: ' + $json.risk_score }}"
+      },
+      "credentials": {
+        "smtp": {
+          "id": "CRED_SMTP_RELAY",
+          "name": "Corporate SMTP Relay"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "1766ba4f-7fa6-5457-960c-b009e9c7d8cb",
+      "name": "Record Change Audit DB",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1520,
+        320
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO change_requests (change_id, change_type, service, risk_score, decision, requester, created_at) VALUES ($1,$2,$3,$4,$5,$6,NOW());",
+        "options": {
+          "queryReplacement": "={{ [$('Evaluate Risk & Freeze Window').item.json.change_id, $('Evaluate Risk & Freeze Window').item.json.change_type, $('Evaluate Risk & Freeze Window').item.json.service, $('Evaluate Risk & Freeze Window').item.json.risk_score, $('Evaluate Risk & Freeze Window').item.json.decision, $('Evaluate Risk & Freeze Window').item.json.requester] }}"
+        }
+      },
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_ITOPS",
+          "name": "ITOps Postgres Audit DB"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "c6c44b21-cd0b-51de-90ec-e04b5afe468d",
+      "name": "Respond Change Decision",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1760,
+        320
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ change_id: $('Evaluate Risk & Freeze Window').item.json.change_id, decision: $('Evaluate Risk & Freeze Window').item.json.decision, risk_score: $('Evaluate Risk & Freeze Window').item.json.risk_score }) }}",
+        "options": {
+          "responseCode": 202
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Change Request Webhook": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Risk & Freeze Window",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Risk & Freeze Window": {
+      "main": [
+        [
+          {
+            "node": "Route Change Type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Change Type": {
+      "main": [
+        [
+          {
+            "node": "Slack Auto-Approved Notice",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Blocked by Freeze Window?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Notify eCAB & VP Eng",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Auto-Approved Notice": {
+      "main": [
+        [
+          {
+            "node": "Record Change Audit DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Blocked by Freeze Window?": {
+      "main": [
+        [
+          {
+            "node": "Respond 409 Freeze Deferred",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Request CAB Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Request CAB Review": {
+      "main": [
+        [
+          {
+            "node": "Record Change Audit DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify eCAB & VP Eng": {
+      "main": [
+        [
+          {
+            "node": "Record Change Audit DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Change Audit DB": {
+      "main": [
+        [
+          {
+            "node": "Respond Change Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "UTC",
+    "errorWorkflow": "12 - Global Error Handler & DLQ"
+  },
+  "versionId": "351c5173-6c49-5727-a68a-76dfa53eceb6",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "n8n-itops-automation-hub",
+    "description": "Implements ITIL v4 change control: scores risk and rollback readiness, blocks normal changes during release freeze windows, auto-approves pre-authorized standard changes, routes CAB approvals, and notifies eCAB for emergency changes."
+  },
+  "id": "74e79d33-7d41-576e-bbca-7574ba731cf3",
+  "tags": [
+    {
+      "id": "54904727-bb5e-519b-aef6-9db9b3bcbbdc",
+      "name": "ITOps"
+    },
+    {
+      "id": "c75f848b-fb68-5e3d-8116-734bdc51183a",
+      "name": "ITIL"
+    },
+    {
+      "id": "25ed759c-284a-5cf4-ab2a-dbf0a3b7e147",
+      "name": "Change Management"
+    },
+    {
+      "id": "10517435-4b79-5a8e-9f74-496f08bc2d51",
+      "name": "Governance"
+    }
+  ]
+}

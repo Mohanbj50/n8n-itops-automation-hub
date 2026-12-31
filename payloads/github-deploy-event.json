@@ -1,0 +1,20 @@
+{
+  "event": "deploy_succeeded",
+  "repo": "acme/payments-api",
+  "service": "payments-api",
+  "version": "v4.12.0",
+  "commit_sha": "a1b2c3d4e5f67890",
+  "environment": "production",
+  "actor": "release-bot",
+  "health_url": "https://httpbin.org/status/200",
+  "commits": [
+    {
+      "sha": "a1b2c3d",
+      "message": "feat: add idempotency key validation"
+    },
+    {
+      "sha": "f6e5d4c",
+      "message": "fix: increase upstream pool timeout to 10s"
+    }
+  ]
+}

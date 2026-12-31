@@ -1,0 +1,576 @@
+{
+  "name": "02 - CI/CD Release & Auto-Rollback Operations",
+  "nodes": [
+    {
+      "id": "1abf4d55-3a85-5907-98db-03adf69ecef1",
+      "name": "Overview Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        60
+      ],
+      "parameters": {
+        "content": "## 02 - CI/CD Release & Auto-Rollback Ops\n**Trigger:** `POST /webhook/itops/cicd-event`\n**Events:** `deploy_started`, `deploy_succeeded`, `deploy_failed`\n**Outcome:** Smoke test verification, automatic rollback, changelog, DORA DB logging.",
+        "height": 165,
+        "width": 430,
+        "color": 5
+      }
+    },
+    {
+      "id": "cd996925-00f1-5fef-8bf0-703d17c91350",
+      "name": "Pipeline Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        200,
+        320
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "itops/cicd-event",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "notes": "Ingests deployment lifecycle webhooks from GitHub Actions, GitLab CI, ArgoCD, or Jenkins.",
+      "notesInFlow": false,
+      "webhookId": "95b5512e-2e77-5dea-957c-bc595c3635e0"
+    },
+    {
+      "id": "bc60c0e7-8ad0-543e-821a-72dfe6986e30",
+      "name": "Parse Release Metadata",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        320
+      ],
+      "parameters": {
+        "jsCode": "const b = $input.first().json.body || $input.first().json;\nreturn [{\n  json: {\n    event: (b.event || 'deploy_started').toLowerCase(),\n    repo: b.repo || 'unknown/repo',\n    service: b.service || 'app-service',\n    version: b.version || 'v0.0.0',\n    commit_sha: (b.commit_sha || '0000000').slice(0, 7),\n    environment: b.environment || 'production',\n    actor: b.actor || 'ci-bot',\n    health_url: b.health_url || 'https://api.example.com/health',\n    commits: Array.isArray(b.commits) ? b.commits : [],\n    timestamp: new Date().toISOString(),\n  }\n}];"
+      },
+      "notes": "Normalizes CI/CD webhook payload across providers.",
+      "notesInFlow": false
+    },
+    {
+      "id": "bbb4fe48-c0bf-5b8a-b935-fcf07b227812",
+      "name": "Route Deployment Event",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        680,
+        320
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.event }}",
+                    "rightValue": "deploy_started",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "deploy_started"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.event }}",
+                    "rightValue": "deploy_succeeded",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "deploy_succeeded"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "loose"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.event }}",
+                    "rightValue": "deploy_failed",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "deploy_failed"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "notes": "Routes by deployment lifecycle phase.",
+      "notesInFlow": false
+    },
+    {
+      "id": "53d405ef-d8f1-59d7-9c09-93498f832836",
+      "name": "Slack Deploy Started",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        120
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": "={{ $env.SLACK_DEPLOY_CHANNEL || '#deployments' }}",
+        "text": "={{ ':rocket: Deploy started: `' + $json.service + '` *' + $json.version + '* (`' + $json.commit_sha + '`) -> `' + $json.environment + '` by ' + $json.actor }}"
+      },
+      "notes": "Broadcasts release start to #deployments.",
+      "notesInFlow": false,
+      "credentials": {
+        "slackApi": {
+          "id": "CRED_SLACK_BOT",
+          "name": "ITOps Slack Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "20e6e809-dd94-5db4-afeb-a8447d4ad5e9",
+      "name": "Post-Deploy Smoke Check",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        320
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.health_url }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "notes": "Executes live health check immediately after deployment completes.",
+      "notesInFlow": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "d613cf22-77e7-57d0-a516-623312392d67",
+      "name": "Smoke Check Healthy?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        320
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "abee54cf-1b73-58bf-9815-f6db30dcb044",
+              "leftValue": "={{ ($json.status === 'ok' || $json.status === 'healthy' || !$json.error) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "c13f2e4d-b68b-5ba1-8d53-aba7aecb3ecf",
+      "name": "Generate Release Changelog",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1460,
+        220
+      ],
+      "parameters": {
+        "jsCode": "const meta = $('Parse Release Metadata').item.json;\nconst bullets = meta.commits.length\n  ? meta.commits.map(c => `- ${c.message || c} (${(c.sha || '').slice(0,7)})`).join('\\n')\n  : `- Released ${meta.version} (${meta.commit_sha})`;\nreturn [{ json: { ...meta, release_status: 'HEALTHY', changelog: `Release ${meta.service} ${meta.version}\\n${bullets}` } }];"
+      },
+      "notes": "Generates human-readable release notes for Slack and DORA audit logs.",
+      "notesInFlow": false
+    },
+    {
+      "id": "bf38cc37-d60d-5bfd-a6df-53d3f07396a6",
+      "name": "Slack Release Verified",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1700,
+        220
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": "={{ $env.SLACK_DEPLOY_CHANNEL || '#deployments' }}",
+        "text": "={{ ':white_check_mark: *Release Verified:* `' + $json.service + '` ' + $json.version + '\\n```' + $json.changelog + '```' }}"
+      },
+      "notes": "Announces verified production rollout.",
+      "notesInFlow": false,
+      "credentials": {
+        "slackApi": {
+          "id": "CRED_SLACK_BOT",
+          "name": "ITOps Slack Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "926953e0-e072-5140-b33e-cdccc0cb77d7",
+      "name": "Trigger Auto-Rollback",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1460,
+        480
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.ROLLBACK_WEBHOOK_URL || 'https://cd.internal.example/v1/rollback' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ service: $('Parse Release Metadata').item.json.service, environment: $('Parse Release Metadata').item.json.environment, failed_version: $('Parse Release Metadata').item.json.version, reason: 'Failed CI/CD or smoke check' }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "notes": "Calls CD rollback API (ArgoCD/Helm/GitHub) to revert to last healthy revision.",
+      "notesInFlow": false,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "7738f6d1-8347-5d3b-a721-3c9b8597c0ac",
+      "name": "Create Rollback Bug Ticket",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        1700,
+        480
+      ],
+      "parameters": {
+        "resource": "issue",
+        "operation": "create",
+        "project": "={{ $env.JIRA_PROJECT_KEY || 'ITOPS' }}",
+        "issueType": "Bug",
+        "summary": "={{ '[ROLLBACK] ' + $('Parse Release Metadata').item.json.service + ' ' + $('Parse Release Metadata').item.json.version }}",
+        "additionalFields": {
+          "labels": [
+            "deployment-rollback",
+            "dora-cfr"
+          ]
+        }
+      },
+      "notes": "Creates tracking bug for DORA Change Failure Rate accounting.",
+      "notesInFlow": false,
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "CRED_JIRA_CLOUD",
+          "name": "ITOps Jira Cloud"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "db933386-ed69-5e52-b15b-a72c149c61d0",
+      "name": "Slack Rollback Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1940,
+        480
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": "={{ $env.SLACK_DEPLOY_CHANNEL || '#deployments' }}",
+        "text": "={{ ':rotating_light: *Auto-Rollback Triggered* for `' + $('Parse Release Metadata').item.json.service + '` ' + $('Parse Release Metadata').item.json.version + ' in `' + $('Parse Release Metadata').item.json.environment + '`' }}"
+      },
+      "notes": "Alerts engineering team immediately on rollback.",
+      "notesInFlow": false,
+      "credentials": {
+        "slackApi": {
+          "id": "CRED_SLACK_BOT",
+          "name": "ITOps Slack Bot"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "8b334df3-adff-5594-8511-eaa8741d966c",
+      "name": "Log DORA Metrics DB",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2180,
+        320
+      ],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO dora_deployments (service, version, commit_sha, environment, event_type, actor, created_at) VALUES ($1,$2,$3,$4,$5,$6,NOW());",
+        "options": {
+          "queryReplacement": "={{ [$('Parse Release Metadata').item.json.service, $('Parse Release Metadata').item.json.version, $('Parse Release Metadata').item.json.commit_sha, $('Parse Release Metadata').item.json.environment, $('Parse Release Metadata').item.json.event, $('Parse Release Metadata').item.json.actor] }}"
+        }
+      },
+      "notes": "Persists deployment telemetry for Deployment Frequency & Change Failure Rate.",
+      "notesInFlow": false,
+      "credentials": {
+        "postgres": {
+          "id": "CRED_POSTGRES_ITOPS",
+          "name": "ITOps Postgres Audit DB"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "c8ffa1a8-7d1f-5f55-b8c9-7e46f50c78a0",
+      "name": "Respond 200 OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2420,
+        320
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'processed', service: $('Parse Release Metadata').item.json.service, event: $('Parse Release Metadata').item.json.event }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Pipeline Webhook": {
+      "main": [
+        [
+          {
+            "node": "Parse Release Metadata",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Release Metadata": {
+      "main": [
+        [
+          {
+            "node": "Route Deployment Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Deployment Event": {
+      "main": [
+        [
+          {
+            "node": "Slack Deploy Started",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Post-Deploy Smoke Check",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Trigger Auto-Rollback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Deploy Started": {
+      "main": [
+        [
+          {
+            "node": "Log DORA Metrics DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post-Deploy Smoke Check": {
+      "main": [
+        [
+          {
+            "node": "Smoke Check Healthy?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Smoke Check Healthy?": {
+      "main": [
+        [
+          {
+            "node": "Generate Release Changelog",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Trigger Auto-Rollback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Release Changelog": {
+      "main": [
+        [
+          {
+            "node": "Slack Release Verified",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Release Verified": {
+      "main": [
+        [
+          {
+            "node": "Log DORA Metrics DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger Auto-Rollback": {
+      "main": [
+        [
+          {
+            "node": "Create Rollback Bug Ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Rollback Bug Ticket": {
+      "main": [
+        [
+          {
+            "node": "Slack Rollback Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Rollback Alert": {
+      "main": [
+        [
+          {
+            "node": "Log DORA Metrics DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log DORA Metrics DB": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "timezone": "UTC",
+    "errorWorkflow": "12 - Global Error Handler & DLQ"
+  },
+  "versionId": "9b5bc7a5-73ce-57f0-92bf-6f6017290686",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "n8n-itops-automation-hub",
+    "description": "Tracks GitHub/pipeline deployment lifecycle events, runs post-deploy smoke tests, triggers automated canary rollback on failure, builds release changelog notes, and logs DORA deployment metrics."
+  },
+  "id": "d7b5a448-1d00-59d7-9e26-b0fcf42fb354",
+  "tags": [
+    {
+      "id": "54904727-bb5e-519b-aef6-9db9b3bcbbdc",
+      "name": "ITOps"
+    },
+    {
+      "id": "f51d4ca4-4927-584f-aec0-dd6f4e4122b4",
+      "name": "CI/CD"
+    },
+    {
+      "id": "8768588f-099c-586c-8eb2-1dcbdf954260",
+      "name": "DevOps"
+    },
+    {
+      "id": "d47510c9-f452-5743-b348-06e6896db790",
+      "name": "DORA"
+    }
+  ]
+}

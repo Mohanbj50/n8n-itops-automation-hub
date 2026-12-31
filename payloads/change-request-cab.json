@@ -1,0 +1,11 @@
+{
+  "change_id": "CHG-2026-884",
+  "title": "Upgrade Kubernetes ingress-nginx controller to v1.12",
+  "change_type": "normal",
+  "service": "k8s-ingress",
+  "environment": "production",
+  "requester": "sre-lead@example.com",
+  "downtime_expected": false,
+  "has_rollback_plan": true,
+  "force_freeze": false
+}
