@@ -2,7 +2,6 @@
   "use strict";
 
   const REPO_URL = "https://github.com/Mohanbj50/n8n-itops-automation-hub";
-  const LIVE_URL = "https://mohanbj50.github.io/n8n-itops-automation-hub/";
 
   let state = {
     data: null,
@@ -38,77 +37,6 @@
     { file: "TROUBLESHOOTING.md", desc: "Queue worker stalls, Postgres init & debugging" },
     { file: "CONTRIBUTING.md", desc: "Workflow standards & PR CI checklist" },
   ];
-
-  const LINKEDIN_POSTS = {
-    flagship: `I got tired of seeing "IT automation" demos stop at sending a Slack message.
-
-So I built an end-to-end, enterprise IT Operations Automation Platform using n8n — covering the real operational lifecycle of a modern IT team, from P1 outage self-healing to SOC2 audit trails.
-
-What's inside (12 modular workflows · 113 operational nodes · 100% open source):
-• Incident & SRE (WF-01, WF-12): Alert ingestion, deduplication, P1–P4 routing, self-healing remediation, PagerDuty escalation & a global Dead-Letter Queue (zero silent failures)
-• CI/CD & DevOps (WF-02): Post-deploy smoke checks, automatic rollback on failure, release changelogs & DORA metrics
-• Infrastructure & CMDB (WF-03, WF-10): 5-min uptime & SSL expiry monitoring (<14d warning) + SaaS license reclamation
-• Cloud FinOps (WF-04): Daily & real-time spend spike detection (>20% or >$500) with idle resource savings recommendations
-• ITSM Service Desk (WF-05): Ticket triage, Tier-0 KB self-service deflection & SLA breach escalation
-• IAM Zero-Trust (WF-06): Joiner-Mover-Leaver provisioning, least-privilege role diffs & <60s offboarding token revocation
-• DevSecOps / SOAR (WF-07): CVE CVSS risk scoring, leaked secret revocation & automated WAF IP blocking
-• Backup, DR & ITIL Governance (WF-08, WF-09, WF-11): Daily RPO/checksum checks, Sunday restore drills, change freeze-window gates, CAB routing & weekly executive SLA digests
-
-Production-ready engineering, not just JSON dumps:
-• Docker Compose Queue Mode (n8n Main + Worker + Redis 7 + PostgreSQL 16)
-• 12 immutable audit & telemetry SQL tables (db/init.sql)
-• GitHub Actions CI validating JSON schema, reachability, dangling edges & secret scans
-• Complete Runbooks, Security/RBAC policy, SOC2/ISO27001/ITIL mapping & Webhook API specs
-
-Explore the Interactive Live Portal (SVG node graphs, simulator, curl generator & ROI model):
-${LIVE_URL}
-
-GitHub Repository (MIT Licensed — clone, import & run in 5 mins):
-${REPO_URL}
-
-Which IT Ops workflow hurts your team the most right now — alert fatigue, offboarding revocations, change approvals, or cloud bill surprises?
-
-#n8n #ITOperations #DevOps #SRE #ITSM #DevSecOps #FinOps #CloudAutomation #OpenSource #PlatformEngineering #ITIL`,
-
-    technical: `How do you run n8n as a serious enterprise IT Ops control plane — not a fragile hobby server?
-
-I just open-sourced n8n IT Operations Automation Hub (12 workflows, 113 nodes, MIT License) built around 5 architecture rules:
-
-1. Queue Mode by default: n8n Main handles webhooks/cron, Redis 7 (AOF) buffers alert storms, stateless n8n-worker replicas execute horizontally.
-2. Global Error Handler + DLQ (WF-12): Every workflow binds settings.errorWorkflow. Transient 429/5xx/timeout failures are flagged for replay; fatal bugs persist to workflow_dlq, alert #n8n-failures, and open a Jira bug. Zero silent drops.
-3. Immutable PostgreSQL Ledger: 12 indexed tables capture incidents, DORA deploys, uptime/SSL, FinOps snapshots, IAM revocations, security blocks, DR drills & change approvals — feeding a weekly automated Executive Digest (WF-11).
-4. Inter-workflow chaining: WF-03 detects HTTP/SSL failure -> dispatches directly into WF-01 Incident Management -> attempts auto-remediation -> escalates only if self-healing fails.
-5. CI-validated IaC workflows: Every push runs a Python validator checking schema, unique UUIDs, zero dangling edges, full trigger reachability & secret-leak regexes + docker compose config.
-
-Live Architecture & Workflow Explorer:
-${LIVE_URL}
-
-Full Source Code, Docker Stack & Docs:
-${REPO_URL}
-
-#n8n #SRE #DevOps #SystemDesign #InfrastructureAsCode #Observability #DORA #PostgreSQL #Redis #Docker #OpenSource`,
-
-    short: `12 production-ready n8n workflows.
-113 operational nodes.
-Every major IT industry operation — automated end to end.
-
-• Incident Auto-Remediation & Global DLQ
-• CI/CD Smoke Checks & Auto-Rollback
-• Uptime & SSL Expiry Monitoring
-• Cloud FinOps Spike Detection
-• ITSM KB Auto-Deflection & SLA Triage
-• IAM Joiner / Mover / Leaver (<60s revoke)
-• DevSecOps CVE, Secret Leak & WAF Blocking
-• Backup/DR Drills, ITIL CAB Freeze Gates & CMDB Audits
-• Weekly Executive SLA & DORA Digest
-
-Comes with Docker Queue Mode (Postgres + Redis), CI validation, SOC2/ISO27001 docs, Runbooks & an interactive live explorer.
-
-Live Demo Portal: ${LIVE_URL}
-GitHub Repo: ${REPO_URL}
-
-#n8n #ITOps #Automation #DevOps #SRE #CyberSecurity #FinOps #OpenSource`,
-  };
 
   const SIM_SCENARIOS = [
     {
@@ -606,21 +534,6 @@ GitHub Repo: ${REPO_URL}
     ).join("");
   }
 
-  function initLinkedIn() {
-    const textEl = document.getElementById("liText");
-    textEl.textContent = LINKEDIN_POSTS.flagship;
-    document.querySelectorAll("#liTabs .chip").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll("#liTabs .chip").forEach((c) => c.classList.remove("active"));
-        btn.classList.add("active");
-        textEl.textContent = LINKEDIN_POSTS[btn.dataset.li];
-      });
-    });
-    document.getElementById("copyLiBtn").addEventListener("click", (e) => {
-      copyText(textEl.textContent, e.currentTarget, "Copied Post!");
-    });
-  }
-
   function wireStaticEvents() {
     document.getElementById("copyQuickstartBtn").addEventListener("click", (e) => {
       copyText(document.getElementById("quickstartCode").textContent, e.currentTarget);
@@ -675,7 +588,6 @@ GitHub Repo: ${REPO_URL}
     renderSimulator();
     updateRoi();
     renderDocs();
-    initLinkedIn();
 
     const res = await fetch("data/workflows.json");
     state.data = await res.json();

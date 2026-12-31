@@ -876,12 +876,11 @@ input[type="range"] {
   margin-top: 2px;
 }
 
-/* Docs & LinkedIn */
+/* Docs */
 .docs-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 12px;
-  margin-bottom: 28px;
 }
 
 .doc-link {
@@ -909,36 +908,6 @@ input[type="range"] {
 .doc-link span {
   font-size: 0.8rem;
   color: var(--ink-muted);
-}
-
-.linkedin-box {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  overflow: hidden;
-}
-
-.linkedin-head {
-  padding: 14px 20px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface-subtle);
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.linkedin-text {
-  padding: 20px;
-  margin: 0;
-  white-space: pre-wrap;
-  font-family: var(--font-sans);
-  font-size: 0.88rem;
-  line-height: 1.65;
-  color: var(--ink);
-  max-height: 380px;
-  overflow-y: auto;
 }
 
 /* Footer */
